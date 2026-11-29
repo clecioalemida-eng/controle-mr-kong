@@ -6,10 +6,10 @@
 // escala de hoje até 7 dias à frente. A tela ajuda:
 //   - áreas descobertas (cobertura_minima, migração 215), em faixas das
 //     17h às 03h, com sugestões que se aplicam com um toque
-//   - mais de 8 h de trabalho no dia, intervalo que falta
-//   - registrado passando das horas da semana (regras da Jornada)
-//   - freela vindo muitas noites (risco de vínculo)
-//   - nome escalado sem documentação — sempre, até completar o cadastro
+// Só isso: a orientação da lei (8 h, intervalo, horas da semana, hora
+// extra, risco de vínculo, documentação) fica na Escala do dia, com os
+// administradores — ver ConferenciaLegal, no fim deste arquivo. As
+// sugestões continuam, por trás, sem propor mais de 8 h nem tirar intervalo.
 // Depois ela envia para aprovação; o administrador aprova ou devolve com
 // comentário. Aprovada, a Escala do dia já abre com essas pessoas e
 // horários.
@@ -253,38 +253,18 @@ export default function PrevisaoEscala() {
     const turnos = turnosDoDia(dia, pessoas, prev, ajustes, cal);
     const rs = regrasDoDia(dia, regras, cal).map((r) => ({ regra: r, faixas: faixasDaRegra(r, turnos) }));
     const descobertas = rs.flatMap(({ regra, faixas }) => faixas.filter((f) => f.nivel !== "ok").map((f) => ({ regra, ...f })));
-    const semana = iso(segundaDa(lerData(dia)));
-    const diasSemana = [0, 1, 2, 3, 4, 5, 6].map((i) => iso(somaDias(lerData(semana), i)));
-    const alertas = [];
-    turnos.forEach((t) => {
-      const nome = primeiroNome(t.p.nome);
-      if (t.semHorario) { alertas.push({ t, nivel: "medio", texto: `${nome}: sem horário` }); return; }
-      const minInt = t.p.acordo_intervalo_reduzido ? INTERVALO_ACORDO : INTERVALO_LONGA;
-      if (t.trabalhado > MAX_DIA) alertas.push({ t, nivel: "alto", texto: `${nome}: ${horas(t.trabalhado)} de trabalho — passa de 8 h` });
-      if (t.trabalhado > 6 * 60 && t.intervalo < minInt) alertas.push({ t, nivel: "alto", texto: `${nome}: ${horas(t.trabalhado)} sem ${minInt === 60 ? "1 h" : "30 min"} de intervalo` });
-      else if (t.trabalhado > 4 * 60 && t.trabalhado <= 6 * 60 && t.intervalo < INTERVALO_CURTA) alertas.push({ t, nivel: "medio", texto: `${nome}: sem os 15 min de intervalo` });
-      if (jornadaAtiva(t.p)) {
-        const r = avisosDaSemana(t.p, diasSemana, ajustes, {}, cal);
-        const para = r.total - r.minFeriado - r.minCategoria;
-        if (para > r.regime.semanal * 60 + 0.5) alertas.push({ t, nivel: "alto", texto: `${nome}: semana com ${horas(para)} — passa das ${r.regime.semanal} h (ver Jornada)` });
-      } else if (semCarteira(t.p)) {
-        const noites = diasSemana.filter((d) => prev[`${t.p.id}|${d}`] || presencas.some((x) => x.pessoa_id === t.p.id && x.dia === d)).length;
-        if (noites >= NOITES_RISCO) alertas.push({ t, nivel: "alto", texto: `${nome}: ${noites} noites nesta semana — ${VINCULO[t.p.tipo_contrato] || "sem carteira"} vindo sempre vira risco de vínculo` });
-        else if (noites >= NOITES_ATENCAO) alertas.push({ t, nivel: "medio", texto: `${nome}: ${noites} noites nesta semana — atenção ao risco de vínculo` });
-      }
-    });
-    // Dois ou mais da mesma área em intervalo juntos no pico.
+    // Aqui só o que é cobertura. Horas, intervalo, hora extra, vínculo e
+    // documentação (o lado da lei) ficam na Escala do dia › Conferência
+    // legal, com os administradores. "Sem horário" fica: sem horário não
+    // dá para saber o que a pessoa cobre.
+    const alertas = turnos.filter((t) => t.semHorario)
+      .map((t) => ({ t, nivel: "medio", texto: `${primeiroNome(t.p.nome)}: sem horário — ponha a entrada e a saída` }));
     return { turnos, rs, descobertas, alertas };
   };
 
-  // Sem documentação: todo mundo escalado em algum dia da janela.
-  const escaladosJanela = new Map();
-  dias.forEach((d) => turnosDoDia(d, pessoas, prev, ajustes, cal).forEach((t) => escaladosJanela.set(t.p.id, t.p)));
-  const semDoc = [...escaladosJanela.values()].map((p) => ({ p, falta: pendenciasDe(p) })).filter((x) => x.falta.length);
-
   const resumoDias = dias.map((d) => {
     const a = analise(d);
-    return { dia: d, fechada: casaFechada(d, cal), vazio: a.turnos.length === 0, problemas: a.descobertas.length + a.alertas.filter((x) => x.nivel === "alto").length };
+    return { dia: d, fechada: casaFechada(d, cal), vazio: a.turnos.length === 0, problemas: a.descobertas.length };
   });
   const atual = analise(diaSel);
   const esp = diaEspecial(diaSel, cal);
@@ -407,8 +387,7 @@ export default function PrevisaoEscala() {
       const trab = s - e - (int ? 60 : 0);
       sugestoes.push({
         chave: `cha-${c.p.id}-${f.ini}`,
-        risco: semCarteira(c.p) && c.noites >= NOITES_ATENCAO,
-        texto: `${primeiroNome(c.p.nome)} (${PAPEL_LABEL[c.p.papel] || c.p.papel}${c.mesmo ? "" : `, fez ${PAPEL_LABEL[papelAlvo]?.toLowerCase()} ${c.exp}x`}, ${VINCULO[c.p.tipo_contrato] || ""}, ${c.noites} noite(s) nesta semana) das ${hhmm(e)} às ${hhmm(s)}${int ? `, intervalo das ${hhmm(int[0])} às ${hhmm(int[1])}` : ""} — ${horas(trab)} como ${PAPEL_LABEL[papelAlvo]?.toLowerCase()}.`,
+        texto: `${primeiroNome(c.p.nome)} (${PAPEL_LABEL[c.p.papel] || c.p.papel}${c.mesmo ? "" : `, fez ${PAPEL_LABEL[papelAlvo]?.toLowerCase()} ${c.exp}x`}) das ${hhmm(e)} às ${hhmm(s)}${int ? `, intervalo das ${hhmm(int[0])} às ${hhmm(int[1])}` : ""} — ${horas(trab)} como ${PAPEL_LABEL[papelAlvo]?.toLowerCase()}.`,
         aplicar: () => gravarPrevisao(c.p, diaSel, { entrada: hhmm(e), saida: hhmm(s), intervalo_inicio: int ? hhmm(int[0]) : null, intervalo_fim: int ? hhmm(int[1]) : null, papel_no_dia: c.p.papel === papelAlvo ? null : papelAlvo }),
       });
     });
@@ -419,38 +398,20 @@ export default function PrevisaoEscala() {
   const enviadas = dias.filter((d) => statusDe(d) === "enviada");
   const devolvidas = dias.filter((d) => statusDe(d) === "devolvida");
   const paraEnviar = diasAbertos.filter((d) => ["rascunho", "devolvida"].includes(statusDe(d)));
-  // Horas extras que a previsão gera: semana a semana, para quem tem
-  // horário na Jornada (os demais registrados não têm como ser contados).
-  const semanasJanela = [...new Set(dias.map((d) => iso(segundaDa(lerData(d)))))];
-  const extras = semanasJanela.flatMap((seg) => {
-    const ds = [0, 1, 2, 3, 4, 5, 6].map((i) => iso(somaDias(lerData(seg), i)));
-    return pessoas.filter(jornadaAtiva).map((p) => ({ semana: seg, ...extrasDaSemana(p, ds, ajustes, cal) })).filter((x) => x.temExtra);
-  });
-  const totalExtraMin = extras.reduce((t, x) => t + x.excesso + x.feriado, 0);
-  const totalExtraValor = extras.reduce((t, x) => t + valorDaExtra(x), 0);
-  const totalAlertas = dias.reduce((t, d) => { const a = analise(d); return t + a.descobertas.length + a.alertas.filter((x) => x.nivel === "alto").length; }, 0);
+  const totalAlertas = resumoDias.reduce((t, r) => t + r.problemas, 0);
 
   const enviar = async () => {
     if (!paraEnviar.length) return;
-    let motivoExtra = null;
-    if (totalExtraMin > 0.5) {
-      // Hora extra pode ser necessária — mas vai com o motivo, para quem aprova.
-      while (!motivoExtra) {
-        const m = window.prompt(`Esta previsão gera ${horas(totalExtraMin)} de hora extra (${extras.map((x) => `${primeiroNome(x.p.nome)} ${horas(x.excesso + x.feriado)}`).join(", ")}).\n\nQual o motivo?`, "");
-        if (m === null) return;
-        motivoExtra = m.trim() || null;
-      }
-    }
-    const comentario = window.prompt(`Enviar a previsão de ${br(lerData(paraEnviar[0]))} a ${br(lerData(paraEnviar[paraEnviar.length - 1]))} para aprovação?${totalAlertas ? `\n\nAinda há ${totalAlertas} alerta(s). Se quiser, explique:` : "\n\nComentário (opcional):"}`, "");
+    const comentario = window.prompt(`Enviar a previsão de ${br(lerData(paraEnviar[0]))} a ${br(lerData(paraEnviar[paraEnviar.length - 1]))} para aprovação?${totalAlertas ? `\n\nAinda há ${totalAlertas} faixa(s) descoberta(s). Se quiser, explique:` : "\n\nComentário (opcional):"}`, "");
     if (comentario === null) return;
     setOcupado(true);
     const agora = new Date().toISOString();
     const { error } = await supabase.from("previsoes_escala_dias").upsert(paraEnviar.map((dia) => ({
       dia, status: "enviada", fechada: false, enviado_por: eu.nome || "gerente", enviado_em: agora,
-      comentario_gerente: comentario.trim() || null, motivo_extra: motivoExtra, atualizado_em: agora,
+      comentario_gerente: comentario.trim() || null, atualizado_em: agora,
     })), { onConflict: "dia" });
     setOcupado(false);
-    if (error) { setErro(/motivo_extra/.test(error.message) ? "Falta rodar a migração 220 no Supabase." : /status|enviado/.test(error.message) ? "Falta rodar a migração 215 no Supabase." : error.message); return; }
+    if (error) { setErro(/status|enviado/.test(error.message) ? "Falta rodar a migração 215 no Supabase." : error.message); return; }
     carregar();
   };
   const decidir = async (aprovar) => {
@@ -465,17 +426,9 @@ export default function PrevisaoEscala() {
       dia, status: aprovar ? "aprovada" : "devolvida", fechada: aprovar,
       aprovado_por: eu.nome || "administrador", aprovado_em: agora, comentario_aprovacao: comentario, atualizado_em: agora,
     })), { onConflict: "dia" });
-    if (error) { setOcupado(false); setErro(error.message); return; }
-    // Aprovada: guarda a extra combinada, para comparar com o ponto depois.
-    if (aprovar && extras.length) {
-      const motivo = status[enviadas[0]]?.motivo_extra || null;
-      const { error: errExtra } = await supabase.from("previsoes_extras").upsert(extras.map((x) => ({
-        semana: x.semana, pessoa_id: x.p.id, minutos_extra60: Math.round(x.extra60), minutos_extra100: Math.round(x.extra100),
-        minutos_feriado: Math.round(x.feriado), motivo, aprovado_por: eu.nome || "administrador", aprovado_em: agora,
-      })), { onConflict: "semana,pessoa_id" });
-      if (errExtra) setErro(/previsoes_extras/.test(errExtra.message) ? "Aprovada, mas a extra não foi guardada — rode a migração 220." : errExtra.message);
-    }
+    // A hora extra não se aprova aqui: é na Escala do dia › Conferência legal.
     setOcupado(false);
+    if (error) { setErro(error.message); return; }
     carregar();
   };
   const reabrir = async (dia) => {
@@ -500,21 +453,13 @@ export default function PrevisaoEscala() {
             {pendentesAprovacao.enviado_em ? ` em ${new Date(pendentesAprovacao.enviado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}
           </div>
           <div style={{ fontSize: 12.5, marginTop: 4, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            {totalAlertas > 0 ? <span style={{ ...pill, ...COR.alto }}>{totalAlertas} alerta(s) em aberto</span> : <span style={{ ...pill, ...COR.ok }}>sem alertas</span>}
-            {semDoc.length > 0 && <span style={{ ...pill, ...COR.alto }}>{semDoc.length} sem documentação: {semDoc.map((x) => primeiroNome(x.p.nome)).join(", ")}</span>}
+            {totalAlertas > 0 ? <span style={{ ...pill, ...COR.alto }}>{totalAlertas} faixa(s) descoberta(s)</span> : <span style={{ ...pill, ...COR.ok }}>cobertura completa</span>}
           </div>
-          {totalExtraMin > 0.5 && (
-            <div style={{ marginTop: 8 }}>
-              <span style={{ ...pill, ...COR.alto }}>gera {horas(totalExtraMin)} de hora extra</span>{" "}
-              {totalExtraValor > 0 && <span style={{ ...pill, ...COR.alto }}>≈ {brl(totalExtraValor)}</span>}
-              {pendentesAprovacao.motivo_extra && <div style={{ ...pequeno, marginTop: 4 }}>Motivo: “{pendentesAprovacao.motivo_extra}”</div>}
-              <TabelaExtras extras={extras} comValor />
-            </div>
-          )}
+          <div style={{ ...pequeno, marginTop: 4 }}>Horas, intervalos, hora extra e documentação: confira na Escala do dia.</div>
           {pendentesAprovacao.comentario_gerente && <div style={{ ...pequeno, marginTop: 6 }}>Comentário: “{pendentesAprovacao.comentario_gerente}”</div>}
           <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-            <button disabled={ocupado} onClick={() => decidir(true)} style={btnPrimario}><Check size={14} /> {totalExtraMin > 0.5 ? "Aprovar com a hora extra" : "Aprovar"}</button>
-            <button disabled={ocupado} onClick={() => decidir(false)} style={btn}><X size={14} /> {totalExtraMin > 0.5 ? "Devolver (ex.: tire a extra)" : "Devolver com comentário"}</button>
+            <button disabled={ocupado} onClick={() => decidir(true)} style={btnPrimario}><Check size={14} /> Aprovar</button>
+            <button disabled={ocupado} onClick={() => decidir(false)} style={btn}><X size={14} /> Devolver com comentário</button>
           </div>
         </div>
       )}
@@ -527,7 +472,7 @@ export default function PrevisaoEscala() {
           {enviadas.length === 0 && devolvidas.length > 0 && <span style={{ ...pill, ...COR.alto }}>devolvida</span>}
           {enviadas.length === 0 && devolvidas.length === 0 && paraEnviar.length > 0 && <span style={{ ...pill, ...COR.medio }}>rascunho</span>}
           {paraEnviar.length === 0 && enviadas.length === 0 && <span style={{ ...pill, ...COR.ok }}>aprovada</span>}
-          <div style={pequeno}>{totalAlertas} alerta(s){semDoc.length ? ` · ${semDoc.length} sem documentação` : ""}</div>
+          <div style={pequeno}>{totalAlertas ? `${totalAlertas} faixa(s) descoberta(s)` : "tudo coberto"}</div>
           {devolvidas.length > 0 && status[devolvidas[0]]?.comentario_aprovacao && (
             <div style={{ fontSize: 12, color: COR.alto.color, marginTop: 4 }}>Devolvida: “{status[devolvidas[0]].comentario_aprovacao}”</div>
           )}
@@ -536,15 +481,6 @@ export default function PrevisaoEscala() {
           <button disabled={ocupado} onClick={enviar} style={btnPrimario}><Send size={14} /> Enviar para aprovação</button>
         )}
       </div>
-
-      {/* Horas extras que esta previsão gera */}
-      {extras.length > 0 && (
-        <div style={{ ...card, marginBottom: 10, borderColor: "#E8A33D" }}>
-          <div style={{ fontWeight: 700, fontSize: 13 }}>Horas extras que esta previsão gera · {horas(totalExtraMin)}</div>
-          <TabelaExtras extras={extras} comValor={eu.admin} />
-          <div style={{ ...pequeno, marginTop: 6 }}>Hora extra pode ser necessária — ao enviar, a tela pede o motivo para quem aprova. Feriado conta à parte, com +100%.</div>
-        </div>
-      )}
 
       {/* Dias */}
       <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12, paddingBottom: 2 }}>
@@ -608,25 +544,19 @@ export default function PrevisaoEscala() {
           {/* Ajuda */}
           <div style={titulo}>Ajuda da tela</div>
           <div style={card}>
-            {semDoc.length > 0 && (
-              <div style={{ ...caixaAlerta, borderColor: "#A32D2D", background: "#E5484D14" }}>
-                <b>Sem documentação:</b> {semDoc.map((x) => `${primeiroNome(x.p.nome)} (falta ${x.falta.join(", ")})`).join("; ")} — {semDoc.length === 1 ? "está" : "estão"} na escala destes dias.
-                Peça os documentos; anexando a foto em Pessoas, a IA já preenche o cadastro.
-              </div>
-            )}
             {atual.descobertas.map((f, i) => (
               <div key={`d${i}`} style={caixaAlerta}><b>{f.nivel === "vazio" ? "Descoberto" : "Abaixo do mínimo"}:</b> {f.regra.area.toLowerCase()} das {hhmm(f.ini)} às {hhmm(f.fim)}{f.nivel === "baixo" ? ` (${f.n} de ${f.regra.minimo})` : ""}.</div>
             ))}
             {sugestoes.map((s) => (
-              <div key={s.chave} style={{ ...caixaSugestao, ...(s.risco ? { borderColor: "#B07A12", background: "#FAC77522" } : {}) }}>
-                <b>Sugestão:</b> {s.texto}{s.risco ? " Atenção: já vem muitas noites — risco de vínculo." : ""}{" "}
+              <div key={s.chave} style={caixaSugestao}>
+                <b>Sugestão:</b> {s.texto}{" "}
                 <button disabled={ocupado} onClick={s.aplicar} style={{ ...btn, padding: "3px 9px", fontSize: 11.5 }}>Usar</button>
               </div>
             ))}
             {atual.alertas.map((a, i) => (
-              <div key={`a${i}`} style={{ ...caixaAlerta, ...(a.nivel === "medio" ? { borderColor: "#B07A12", background: "#FAC77522" } : {}) }}>{a.texto}</div>
+              <div key={`a${i}`} style={{ ...caixaAlerta, borderColor: "#B07A12", background: "#FAC77522" }}>{a.texto}</div>
             ))}
-            {!semDoc.length && !atual.descobertas.length && !atual.alertas.length && <div style={{ fontSize: 12.5, color: COR.ok.color }}>Dia coberto e dentro das regras.</div>}
+            {!atual.descobertas.length && !atual.alertas.length && <div style={{ fontSize: 12.5, color: COR.ok.color }}>Dia coberto.</div>}
           </div>
 
           {/* Quem trabalha */}
@@ -665,7 +595,6 @@ export default function PrevisaoEscala() {
                         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                           <b>{p.nome}</b>
                           <span style={{ ...pill, background: "#E8E2D2", color: "#5F5E5A", fontSize: 9.5 }}>inativo</span>
-                          {pendenciasDe(p).length > 0 && <span style={{ ...pill, ...COR.alto, fontSize: 9.5 }}>sem documento</span>}
                           <span style={pequeno}>{PAPEL_LABEL[p.papel] || p.papel} · {VINCULO[p.tipo_contrato] || p.tipo_contrato} · {ultima ? `última noite ${br(lerData(ultima))}` : "sem noite nos últimos 2 meses"}</span>
                         </div>
                       </div>
@@ -701,7 +630,7 @@ export default function PrevisaoEscala() {
 // ---------------------------------------------------------------------------
 // Tabela das horas extras previstas
 // ---------------------------------------------------------------------------
-function TabelaExtras({ extras, comValor }) {
+function TabelaExtras({ extras, comValor, acao }) {
   const col = comValor ? "1.2fr .7fr .7fr .8fr .7fr" : "1.2fr .7fr .7fr .8fr";
   return (
     <div style={{ marginTop: 8, fontSize: 12.5 }}>
@@ -721,12 +650,186 @@ function TabelaExtras({ extras, comValor }) {
             {comValor && <div style={{ textAlign: "right" }}>{x.valorHora > 0 ? brl(valorDaExtra(x)) : "sem salário"}</div>}
           </div>
           {x.motivos.length > 0 && <div style={pequeno}>{x.motivos.join(" · ")}</div>}
+          {acao && acao(x)}
         </div>
       ))}
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// Conferência legal do dia — vai na Escala do dia (só administradores)
+// ---------------------------------------------------------------------------
+// O lado da lei da escala: mais de 8 h, intervalo, horas da semana, folgas,
+// risco de vínculo de quem não tem carteira e documentação. E a hora extra
+// que a previsão gera na semana, aprovada aqui, pessoa por pessoa, com o
+// motivo (vai para previsoes_extras, que a Jornada › Planejado × ponto
+// compara com o ponto).
+//
+// `participacao` é o que está marcado na Escala do dia (pessoa_id →
+// { incluido, entrada, saida, intervalo em minutos }): mexeu lá, a
+// conferência acompanha.
+export function ConferenciaLegal({ dia, participacao = {} }) {
+  const semana = iso(segundaDa(lerData(dia)));
+  const diasSemana = useMemo(() => [0, 1, 2, 3, 4, 5, 6].map((i) => iso(somaDias(lerData(semana), i))), [semana]);
+  const [d, setD] = useState(null);
+  const [erro, setErro] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [completarId, setCompletarId] = useState(null);
+
+  const carregar = useCallback(async () => {
+    setErro("");
+    const { data: usuario } = await supabase.auth.getUser();
+    const [rp, rprev, raj, rcal, rpres, rext, rperfil] = await Promise.all([
+      supabase.from("pessoas").select("*").eq("ativo", true),
+      supabase.from("previsoes_escala").select("pessoa_id, dia").gte("dia", diasSemana[0]).lte("dia", diasSemana[6]),
+      supabase.from("escala_jornada").select("*").gte("dia", diasSemana[0]).lte("dia", diasSemana[6]),
+      supabase.from("calendario_casa").select("*").gte("dia", diasSemana[0]).lte("dia", diasSemana[6]),
+      supabase.from("presencas_diarias").select("pessoa_id, dia").gte("dia", diasSemana[0]).lte("dia", diasSemana[6]),
+      supabase.from("previsoes_extras").select("*").eq("semana", semana),
+      usuario?.user ? supabase.from("perfis").select("nome").eq("id", usuario.user.id).maybeSingle() : Promise.resolve({ data: null }),
+    ]);
+    if (rp.error) setErro(rp.error.message);
+    else if (rext.error) setErro(/previsoes_extras/.test(rext.error.message) ? "Falta rodar a migração 220 no Supabase." : rext.error.message);
+    setD({
+      pessoas: rp.data || [],
+      prev: new Set((rprev.data || []).map((r) => `${r.pessoa_id}|${r.dia}`)),
+      pres: new Set((rpres.data || []).map((r) => `${r.pessoa_id}|${r.dia}`)),
+      ajustes: Object.fromEntries((raj.data || []).map((a) => [`${a.pessoa_id}|${a.dia}`, a])),
+      cal: Object.fromEntries((rcal.data || []).map((c) => [c.dia, c])),
+      aprovadas: Object.fromEntries((rext.data || []).map((x) => [x.pessoa_id, x])),
+      eu: rperfil.data?.nome || "",
+    });
+  }, [semana, diasSemana]);
+  useEffect(() => { carregar(); }, [carregar]);
+
+  if (!d) return null;
+  const { pessoas, prev, pres, ajustes, cal, aprovadas, eu } = d;
+
+  // ----- pessoa por pessoa, quem está marcado hoje -----
+  const linhas = pessoas
+    .filter((p) => participacao[p.id]?.incluido)
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" }))
+    .map((p) => {
+      const part = participacao[p.id];
+      const pontos = [];
+      const e = minNoite(part.entrada);
+      let s = minNoite(part.saida);
+      let trabalhado = null;
+      if (e != null && s != null) {
+        if (s <= e) s += 1440;
+        const intervalo = Number(part.intervalo) || 0;
+        trabalhado = s - e - intervalo;
+        const minInt = p.acordo_intervalo_reduzido ? INTERVALO_ACORDO : INTERVALO_LONGA;
+        if (trabalhado > MAX_DIA) pontos.push({ nivel: "alto", texto: `passa de 8 h (${horas(trabalhado)})` });
+        if (trabalhado > 6 * 60 && intervalo < minInt) pontos.push({ nivel: "alto", texto: `sem ${minInt === 60 ? "1 h" : "30 min"} de intervalo` });
+        else if (trabalhado > 4 * 60 && trabalhado <= 6 * 60 && intervalo < INTERVALO_CURTA) pontos.push({ nivel: "medio", texto: "sem os 15 min de intervalo" });
+      } else {
+        pontos.push({ nivel: "medio", texto: "sem horário de entrada e saída" });
+      }
+      if (jornadaAtiva(p)) {
+        const r = avisosDaSemana(p, diasSemana, ajustes, {}, cal);
+        const para = r.total - r.minFeriado - r.minCategoria;
+        if (para > r.regime.semanal * 60 + 0.5) pontos.push({ nivel: "alto", texto: `semana planejada com ${horas(para)} de ${r.regime.semanal} h` });
+        if (r.folgas < r.regime.folgas) pontos.push({ nivel: "alto", texto: `${r.folgas} folga(s) na semana — a regra pede ${r.regime.folgas}` });
+      } else if (semCarteira(p)) {
+        const noites = diasSemana.filter((x) => x === dia || prev.has(`${p.id}|${x}`) || pres.has(`${p.id}|${x}`)).length;
+        if (noites >= NOITES_RISCO) pontos.push({ nivel: "alto", texto: `${noites}ª noite na semana — ${VINCULO[p.tipo_contrato]} vindo sempre vira risco de vínculo` });
+        else if (noites >= NOITES_ATENCAO) pontos.push({ nivel: "medio", texto: `${noites} noites na semana — atenção ao risco de vínculo` });
+      }
+      const falta = pendenciasDe(p);
+      if (falta.length) pontos.push({ nivel: "doc", texto: `falta ${falta.join(", ")}` });
+      return { p, trabalhado, pontos };
+    });
+  const nAtencao = linhas.filter((l) => l.pontos.some((x) => x.nivel === "alto" || x.nivel === "medio")).length;
+  const nDoc = linhas.filter((l) => l.pontos.some((x) => x.nivel === "doc")).length;
+
+  // ----- hora extra que a previsão gera na semana -----
+  const extras = pessoas.filter(jornadaAtiva)
+    .map((p) => ({ semana, ...extrasDaSemana(p, diasSemana, ajustes, cal) }))
+    .filter((x) => x.temExtra);
+  const totalExtra = extras.reduce((t, x) => t + x.excesso + x.feriado, 0);
+  const totalValor = extras.reduce((t, x) => t + valorDaExtra(x), 0);
+  const igualAprovada = (x, a) => a
+    && Math.abs((a.minutos_extra60 || 0) - x.extra60) < 5
+    && Math.abs((a.minutos_extra100 || 0) - x.extra100) < 5
+    && Math.abs((a.minutos_feriado || 0) - x.feriado) < 5;
+
+  const aprovarExtra = async (x) => {
+    const anterior = aprovadas[x.p.id]?.motivo || "";
+    let motivo = null;
+    while (!motivo) {
+      const m = window.prompt(`Aprovar ${horas(x.excesso + x.feriado)} de hora extra de ${primeiroNome(x.p.nome)} na semana ${br(lerData(semana))}–${br(somaDias(lerData(semana), 6))}?\n\nQual o motivo?`, anterior);
+      if (m === null) return;
+      motivo = m.trim() || null;
+    }
+    setOcupado(true);
+    const { error } = await supabase.from("previsoes_extras").upsert({
+      semana, pessoa_id: x.p.id, minutos_extra60: Math.round(x.extra60), minutos_extra100: Math.round(x.extra100),
+      minutos_feriado: Math.round(x.feriado), motivo, aprovado_por: eu || "administrador", aprovado_em: new Date().toISOString(),
+    }, { onConflict: "semana,pessoa_id" });
+    setOcupado(false);
+    if (error) { setErro(/previsoes_extras/.test(error.message) ? "Falta rodar a migração 220 no Supabase." : error.message); return; }
+    carregar();
+  };
+
+  const corPonto = (n) => (n === "alto" ? COR.alto : n === "doc" ? COR.medio : COR.medio);
+
+  return (
+    <div style={{ marginBottom: 14 }}>
+      {erro && <div style={avisoErro}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div>{erro}</div></div>}
+      <div style={{ ...card, marginBottom: 10 }}>
+        <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>Conferência legal do dia</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+          {nAtencao > 0 ? <span style={{ ...pill, ...COR.alto }}>{nAtencao} pessoa(s) para olhar</span> : <span style={{ ...pill, ...COR.ok }}>todos dentro da regra</span>}
+          {nDoc > 0 && <span style={{ ...pill, ...COR.medio }}>{nDoc} sem documentação</span>}
+        </div>
+        {linhas.length === 0 && <div style={pequeno}>Ninguém marcado ainda neste dia.</div>}
+        {linhas.map(({ p, trabalhado, pontos }) => (
+          <div key={p.id} style={{ borderTop: "1px solid #F0EBDD", padding: "7px 0", fontSize: 12.5 }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <b>{p.nome}</b>
+              <span style={pequeno}>{VINCULO[p.tipo_contrato] || p.tipo_contrato}{trabalhado != null ? ` · ${horas(trabalhado)} hoje` : ""}</span>
+              {pontos.length === 0 && <span style={{ ...pill, ...COR.ok, marginLeft: "auto" }}>dentro da regra</span>}
+            </div>
+            {pontos.length > 0 && (
+              <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 4, alignItems: "center" }}>
+                {pontos.map((x, i) => <span key={i} style={{ ...pill, ...corPonto(x.nivel), fontWeight: 600 }}>{x.texto}</span>)}
+                {pontos.some((x) => x.nivel === "doc") && (
+                  <button onClick={() => setCompletarId(completarId === p.id ? null : p.id)} style={{ ...btn, padding: "2px 8px", fontSize: 11 }}>Completar cadastro</button>
+                )}
+              </div>
+            )}
+            {completarId === p.id && <CompletarCadastro p={p} aoMudar={carregar} setErro={setErro} fechar={() => setCompletarId(null)} />}
+          </div>
+        ))}
+        <div style={{ ...pequeno, marginTop: 6 }}>Horas pelo relógio, sem o intervalo. A conta pela lei (hora noturna) aparece embaixo de cada registrado, em “Jornada”.</div>
+      </div>
+
+      {extras.length > 0 && (
+        <div style={{ ...card, borderColor: "#E8A33D" }}>
+          <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+            Hora extra prevista na semana {br(lerData(semana))}–{br(somaDias(lerData(semana), 6))} · {horas(totalExtra)}
+            {totalValor > 0 && <span style={{ ...pill, ...COR.alto, marginLeft: 6 }}>≈ {brl(totalValor)}</span>}
+          </div>
+          <TabelaExtras extras={extras} comValor acao={(x) => {
+            const a = aprovadas[x.p.id];
+            const ok = igualAprovada(x, a);
+            return (
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
+                {ok
+                  ? <span style={{ ...pill, ...COR.ok }}>✓ aprovada{a.aprovado_por ? ` por ${primeiroNome(a.aprovado_por)}` : ""}</span>
+                  : <button disabled={ocupado} onClick={() => aprovarExtra(x)} style={{ ...btnPrimario, padding: "3px 10px", fontSize: 11.5 }}><Check size={12} /> {a ? "Mudou — aprovar de novo" : "Aprovar"}</button>}
+                {a?.motivo && <span style={pequeno}>Motivo: “{a.motivo}”</span>}
+              </div>
+            );
+          }} />
+          <div style={{ ...pequeno, marginTop: 6 }}>Valor = salário ÷ divisor × 1,6 (dia comum) ou × 2 (domingo e feriado) — convenção de Rio Verde. O aprovado vai para Jornada › Planejado × ponto, para comparar com o que o ponto mostrar.</div>
+        </div>
+      )}
+    </div>
+  );
+}
 // ---------------------------------------------------------------------------
 // Uma pessoa no dia
 // ---------------------------------------------------------------------------
@@ -754,9 +857,9 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
   const salvarHorario = () => { if (h && turno) mudarHorario(turno, dia, h); else if (h) gravarPrevisao(p, dia, h); };
   const mudarPapel = (papel) => gravarPrevisao(p, dia, { papel_no_dia: papel || null });
 
-  const corHoras = turno && !turno.semHorario
-    ? (turno.trabalhado > MAX_DIA || (turno.trabalhado > 6 * 60 && turno.intervalo < (p.acordo_intervalo_reduzido ? INTERVALO_ACORDO : INTERVALO_LONGA)) ? "#A32D2D" : "#1F6B42")
-    : "#8A8778";
+  // Sem cor de alerta: a conferência de lei (8 h, intervalo) fica na
+  // Escala do dia, com os administradores.
+  const corHoras = "#5F5E5A";
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "24px 1fr", gap: 6, padding: "8px 0", borderTop: "1px solid #F0EBDD", fontSize: 12.5 }}>
@@ -764,7 +867,6 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
       <div>
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
           <b>{p.nome}</b>
-          {semDoc && <span style={{ ...pill, ...COR.alto, fontSize: 9.5 }}>sem documento</span>}
           {semDoc && onCompletar && <button onClick={onCompletar} style={{ ...btn, padding: "2px 8px", fontSize: 11 }}>Completar cadastro</button>}
           {daJornada && plano?.folga && !plano.fechado && <span style={{ ...pill, background: "#E8E2D2", color: "#5F5E5A", fontSize: 9.5 }}>folga na Jornada</span>}
           <span style={pequeno}>{PAPEL_LABEL[turno?.papel || p.papel] || p.papel} · {VINCULO[p.tipo_contrato] || p.tipo_contrato}{daJornada ? " · horário da Jornada" : ""}</span>
