@@ -13,7 +13,7 @@ import FolhaPagamento from "./FolhaPagamento";
 import EncargosRiscos from "./EncargosRiscos";
 import Jornada, { planoDoDia, contaDoPonto, avisosDaSemana, regimeDe, horas as horasLei, segundaDa, iso as isoData, lerData, somaDias, casaFechada, diaEspecial } from "./Jornada";
 import DocumentosPessoa from "./DocumentosPessoa";
-import PrevisaoEscala from "./PrevisaoEscala";
+import PrevisaoEscala, { ConferenciaLegal } from "./PrevisaoEscala";
 // Ordem alfabética de verdade. O `order("nome")` do Postgres depende da
 // collation do banco e às vezes joga nome acentuado ou em maiúscula pro
 // fim da lista. localeCompare com "pt-BR" e sensitivity "base" trata
@@ -2526,6 +2526,7 @@ function PremiacaoDoDia({ isAdmin }) {
           <Lock size={13} /> Já preenchida — modo leitura{!isAdmin ? " (só administradores editam)" : ""}
         </div>
         {erro && <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erro}</div></div>}
+        {isAdmin && <ConferenciaLegal dia={dia} participacao={participacao} />}
         {isAdmin && (
           <>
             <div style={sectionLabel}>Fiado da equipe</div>
@@ -2672,6 +2673,7 @@ function PremiacaoDoDia({ isAdmin }) {
           ) : (
             <div style={{ ...avisoStyle }}>Só administradores veem e definem a taxa de serviço e os valores calculados. Marque abaixo quem trabalhou e o horário — um administrador completa o resto.</div>
           )}
+          {isAdmin && <ConferenciaLegal dia={dia} participacao={participacao} />}
           <div style={sectionLabel}>Quem trabalhou hoje</div>
           {jaTemPresenca && sujos.size === 0 && (
             <div style={{ fontSize: 11, color: "#0F6E56", marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
