@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex">
+<title>Conferir pedido · Mr. Kong</title>
+<!--
+  pedido.html — formulário do pedido aberto pelo robô do Telegram (30/11/2026)
+
+  O robô manda um botão "📝 Abrir pedido para conferir" com um link
+  assinado (?t=...&api=...). Esta página carrega o pedido pela Edge
+  Function telegram-financeiro-ts, deixa editar tudo numa tela e confirma.
+  Confirmou: entra no estoque, gera o contas a pagar e o robô avisa no grupo.
+
+  Página avulsa, sem login do Painel: quem abre é quem está no grupo.
+  O link só vale para AQUELE pedido e vence em 7 dias.
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: #F3EFE3; color: #22231F; font-size: 15px; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 14px 12px 120px; }
+  h1 { font-size: 18px; margin: 4px 0 2px; }
+  .sub { color: #8A8778; font-size: 13px; margin-bottom: 14px; }
+  .card { background: #fff; border: 1px solid #E8E2D2; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .lbl { font-size: 11px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; color: #8A8778; margin: 0 0 6px; }
+  input, select { font: inherit; font-size: 16px; width: 100%; padding: 9px 10px; border: 1px solid #DCD4BF;
+                  border-radius: 8px; background: #fff; color: #22231F; }
+  input:focus, select:focus { outline: 2px solid #8A6A0F55; border-color: #8A6A0F; }
+  .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .g4 { display: grid; grid-template-columns: 1fr 74px 1fr 1fr; gap: 6px; align-items: end; }
+  .mini { font-size: 11px; color: #8A8778; margin-bottom: 3px; }
+  .lido { font-size: 12px; color: #8A8778; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .lido b { color: #22231F; font-weight: 700; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .chip { font-size: 13px; padding: 6px 10px; border-radius: 999px; border: 1px solid #DCD4BF; background: #F6F1E7;
+          color: #22231F; cursor: pointer; }
+  .chip.on { background: #22231F; color: #F3EFE3; border-color: #22231F; }
+  .chip.az { border-color: #8A6A0F; color: #8A6A0F; background: #fff; }
+  .x { border: none; background: none; color: #A32D2D; font-size: 18px; cursor: pointer; padding: 0 2px; }
+  .ok { color: #0F6E56; } .warn { color: #7A6A1E; } .bad { color: #A32D2D; }
+  .aviso { font-size: 12.5px; margin-top: 6px; line-height: 1.45; }
+  .total { display: flex; justify-content: space-between; font-weight: 800; font-size: 16px; padding: 4px 2px 10px; }
+  .btn { width: 100%; border: none; border-radius: 10px; padding: 14px; font-size: 16px; font-weight: 800;
+         background: #22231F; color: #F3EFE3; cursor: pointer; }
+  .btn:disabled { opacity: .5; }
+  .link { background: none; border: none; color: #8A6A0F; font-weight: 700; font-size: 14px; cursor: pointer; padding: 6px 0; }
+  .rodape { position: fixed; left: 0; right: 0; bottom: 0; background: #F3EFE3ee; border-top: 1px solid #E8E2D2;
+            padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  .rodape .in { max-width: 720px; margin: 0 auto; }
+  .erro { background: #FBE9E9; color: #A32D2D; border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 8px; }
+  .venc { display: grid; grid-template-columns: 1fr 34px; gap: 6px; margin-bottom: 6px; align-items: center; }
+  .centro { text-align: center; padding: 60px 16px; color: #8A8778; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><div class="centro">Carregando o pedido…</div></div>
+<div class="rodape" id="rodape" style="display:none"><div class="in">
+  <div id="erroRodape"></div>
+  <button class="btn" id="btnConfirmar">Confirmar e lançar</button>
+</div></div>
+
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  const TOKEN = q.get("t");
+  const API = q.get("api");
+  const $app = document.getElementById("app");
+  const $rodape = document.getElementById("rodape");
+  const $erroRodape = document.getElementById("erroRodape");
+  const $btn = document.getElementById("btnConfirmar");
+
+  let D = null;          // o que veio do servidor
+  let itens = [];        // o que está sendo editado
+  let pag = { forma: "", pago_em: "", vencimentos: [] };
+  let cab = { fornecedor: "", data: "" };
+
+  // ---------- utilidades ----------
+  const brl = (v) => (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+  const num = (v) => { let s = String(v ?? "").trim().replace(/[^\d,.\-]/g, ""); if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); const n = parseFloat(s); return isFinite(n) ? n : 0; };
+  const fmt = (n, c = 2) => (Number(n) || 0).toLocaleString("pt-BR", { maximumFractionDigits: c });
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+  const somaDias = (iso, d) => { const x = new Date(iso + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
+  const proxSegunda = (iso) => { const x = new Date(iso + "T12:00:00Z"); let s = (1 - x.getUTCDay() + 7) % 7; if (!s) s = 7; return somaDias(iso, s); };
+  const nomeProduto = (t) => { t = String(t || "").trim().replace(/\s+/g, " "); return t ? t[0].toUpperCase() + t.slice(1).toLowerCase() : ""; };
+  const UNIDADES = ["un", "g", "kg", "ml", "l"];
+  // mesmo padrão do Painel: "50X1", "20X100U", "CX 700 UND", "100 UND"
+  function detectarEmbalagem(nome) {
+    const s = String(nome || "").toUpperCase();
+    // "50X1" = pacote com 50
+    let m = s.match(/\b(\d{1,4})\s*[X\u00D7]\s*1\b/);
+    if (m && Number(m[1]) > 1) return Number(m[1]);
+    // "20X100U" = 20 pacotes de 100 (sem o U pode ser medida: "60X40" é etiqueta 60x40mm)
+    m = s.match(/\b(\d{1,4})\s*[X\u00D7]\s*(\d{1,5})\s*(UND|UN|U)\b/);
+    if (m && Number(m[2]) > 1) return Number(m[2]);
+    m = s.match(/\b(\d{2,5})\s*(UND|UN|U)\b/);
+    if (m) return Number(m[1]);
+    return null;
+  }
+  const insumoPorId = (id) => D.insumos.find((i) => i.id === id);
+  const rotuloInsumo = (i) => `${i.nome} · ${i.unidade}`;
+
+  async function chamar(corpo) {
+    const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: TOKEN, ...corpo }) });
+    const j = await r.json().catch(() => ({ erro: "Resposta inválida do servidor." }));
+    if (!r.ok || j.erro) throw new Error(j.erro || `Erro ${r.status}`);
+    return j;
+  }
+
+  // ---------- carregar ----------
+  async function carregar() {
+    if (!TOKEN || !API) { $app.innerHTML = `<div class="centro">Link incompleto. Abra pelo botão do robô no Telegram.</div>`; return; }
+    try { D = await chamar({ acao: "carregar" }); }
+    catch (e) { $app.innerHTML = `<div class="centro">${esc(e.message)}</div>`; return; }
+    if (D.doc.status !== "aguardando_confirmacao") {
+      $app.innerHTML = `<div class="centro">✅ Este pedido já foi confirmado.<br><br>Pode fechar esta janela.</div>`; return;
+    }
+    cab = { fornecedor: D.doc.fornecedor || "", data: D.doc.data_documento || D.hoje };
+    itens = D.itens.map((it) => ({
+      id: it.id, nome_lido: it.nome_lido, quantidade: Number(it.quantidade) || 0, unidade: it.unidade || "un",
+      preco_unitario: Number(it.preco_unitario) || 0,
+      modo: it.despesa_centro ? "nao" : "estoque",
+      insumo_id: it.insumo_id, despesa_centro: it.despesa_centro || "",
+      novo_nome: nomeProduto(it.nome_lido), novo_tipo: "",
+      busca: it.insumo_id && insumoPorId(it.insumo_id) ? rotuloInsumo(insumoPorId(it.insumo_id)) : "",
+      remover: false, convertido: false,
+    }));
+    pag.forma = D.formas[0]?.valor || "pix";
+    pag.pago_em = D.hoje;
+    pag.vencimentos = [proxSegunda(cab.data || D.hoje)];
+    render();
+    $rodape.style.display = "block";
+  }
+
+  // ---------- desenhar ----------
+  function render() {
+    const vivos = itens.filter((i) => !i.remover);
+    const total = r2(vivos.reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
+    let h = `<h1>Conferir pedido</h1><div class="sub">Edite o que precisar e confirme no final.</div>`;
+    h += `<div class="card"><div class="g2">
+      <div><div class="mini">Fornecedor</div><input id="fornecedor" value="${esc(cab.fornecedor)}" placeholder="Nome do fornecedor"></div>
+      <div><div class="mini">Data da compra</div><input id="data" type="date" value="${esc(cab.data)}"></div>
+    </div></div>`;
+    h += `<datalist id="listaInsumos">${D.insumos.map((i) => `<option value="${esc(rotuloInsumo(i))}"></option>`).join("")}</datalist>`;
+    itens.forEach((it, k) => { if (!it.remover) h += cardItem(it, k); });
+    h += `<button class="link" data-acao="add">+ Adicionar item</button>`;
+    h += `<div class="total"><span>Total</span><span>${brl(total)}</span></div>`;
+    h += cardPagamento(total);
+    $app.innerHTML = h;
+    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
+  }
+
+  function cardItem(it, k) {
+    const ins = it.modo === "estoque" && it.insumo_id ? insumoPorId(it.insumo_id) : null;
+    const pack = !it.convertido ? detectarEmbalagem(it.nome_lido) : null;
+    let avisos = "";
+    if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">❓ Escolha um produto da lista, cadastre um novo ou marque "não é insumo".</div>`;
+    if (ins && ins.unidade !== it.unidade) avisos += `<div class="aviso bad">⚠️ ${esc(ins.nome)} é contado em <b>${esc(ins.unidade)}</b> e aqui está em <b>${esc(it.unidade)}</b>.
+      <button class="chip az" data-acao="usarUnid" data-k="${k}">usar ${esc(ins.unidade)}</button></div>`;
+    if (ins && ins.preco_ref && it.preco_unitario > ins.preco_ref * 1.01) {
+      const pct = (it.preco_unitario / ins.preco_ref - 1) * 100;
+      avisos += `<div class="aviso ${pct > 100 ? "bad" : "warn"}">📈 ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)${pct > 100 ? " — confira se não é caixa/pacote" : ""}</div>`;
+    }
+    if (pack && it.unidade === "un") avisos += `<div class="aviso warn">📦 Parece pacote com <b>${pack}</b>.
+      <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
+
+    let produto = "";
+    if (it.modo === "estoque") produto = `<input list="listaInsumos" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque">`;
+    if (it.modo === "novo") produto = `<div class="g2"><div><div class="mini">Nome do produto novo</div><input data-campo="novo_nome" data-k="${k}" value="${esc(it.novo_nome)}"></div>
+      <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha…</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
+    if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
+
+    return `<div class="card">
+      <div class="lido"><span>${k + 1}. <b>${esc(it.nome_lido || "item novo")}</b></span><button class="x" data-acao="tirar" data-k="${k}" title="Tirar item">🗑</button></div>
+      ${produto}
+      <div class="chips">
+        <span class="chip ${it.modo === "estoque" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="estoque">Produto do estoque</span>
+        <span class="chip ${it.modo === "novo" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="novo">➕ Cadastrar novo</span>
+        <span class="chip ${it.modo === "nao" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="nao">🏷️ Não é insumo</span>
+      </div>
+      <div class="g4" style="margin-top:9px">
+        <div><div class="mini">Quantidade</div><input inputmode="decimal" data-campo="quantidade" data-k="${k}" value="${fmt(it.quantidade, 3)}"></div>
+        <div><div class="mini">Unid.</div><select data-campo="unidade" data-k="${k}">${UNIDADES.concat(UNIDADES.includes(it.unidade) ? [] : [it.unidade]).map((u) => `<option ${u === it.unidade ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></div>
+        <div><div class="mini">Preço unit.</div><input inputmode="decimal" data-campo="preco_unitario" data-k="${k}" value="${fmt(it.preco_unitario, 4)}"></div>
+        <div><div class="mini">Total</div><input inputmode="decimal" data-campo="total" data-k="${k}" value="${fmt(r2(it.quantidade * it.preco_unitario))}"></div>
+      </div>
+      ${avisos}
+    </div>`;
+  }
+
+  function cardPagamento(total) {
+    const aPrazo = pag.forma === "boleto";
+    let h = `<div class="card"><div class="lbl">Pagamento</div>
+      <div class="chips" style="margin-top:0">${D.formas.map((f) => `<span class="chip ${pag.forma === f.valor ? "on" : ""}" data-acao="forma" data-v="${esc(f.valor)}">${esc(f.rotulo)}</span>`).join("")}</div>`;
+    if (!aPrazo) {
+      h += `<div style="margin-top:10px"><div class="mini">Pago em</div><input type="date" data-campo="pago_em" value="${esc(pag.pago_em)}"></div>
+        <div class="chips"><span class="chip" data-acao="pagoHoje">Hoje</span><span class="chip" data-acao="pagoCompra">Dia da compra</span></div>`;
+    } else {
+      const n = pag.vencimentos.length || 1;
+      const parc = r2(total / n);
+      h += `<div style="margin-top:10px" class="mini">Vencimentos (${n} parcela${n > 1 ? "s" : ""} de ~${brl(parc)})</div>`;
+      pag.vencimentos.forEach((v, i) => {
+        h += `<div class="venc"><input type="date" data-campo="venc" data-i="${i}" value="${esc(v)}"><button class="x" data-acao="tiraVenc" data-i="${i}">✕</button></div>`;
+      });
+      h += `<div class="chips">
+        <span class="chip" data-acao="prazo" data-v="segunda">Próxima segunda</span>
+        <span class="chip" data-acao="prazo" data-v="28">28 dias</span>
+        <span class="chip" data-acao="prazo" data-v="15,30">15 e 30</span>
+        <span class="chip" data-acao="prazo" data-v="30,60,90">30/60/90</span>
+        <span class="chip az" data-acao="maisVenc">+ parcela</span></div>`;
+    }
+    return h + `</div>`;
+  }
+
+  // ---------- eventos ----------
+  $app.addEventListener("input", (e) => {
+    const el = e.target, k = Number(el.dataset.k), campo = el.dataset.campo;
+    if (!campo) return;
+    if (el.id === "fornecedor") return;
+    const it = itens[k];
+    if (campo === "quantidade") { it.quantidade = num(el.value); atualizaTotalDe(k); }
+    else if (campo === "preco_unitario") { it.preco_unitario = num(el.value); atualizaTotalDe(k); }
+    else if (campo === "total") { const t = num(el.value); if (it.quantidade) it.preco_unitario = r4(t / it.quantidade); atualizaPrecoDe(k); }
+    else if (campo === "novo_nome") it.novo_nome = el.value;
+  });
+  $app.addEventListener("change", (e) => {
+    const el = e.target;
+    if (el.id === "fornecedor") { cab.fornecedor = el.value; return; }
+    if (el.id === "data") { cab.data = el.value; return; }
+    const campo = el.dataset.campo, k = Number(el.dataset.k);
+    if (campo === "busca") {
+      const it = itens[k]; it.busca = el.value;
+      const achado = D.insumos.find((i) => rotuloInsumo(i) === el.value) || D.insumos.find((i) => norm(i.nome) === norm(el.value));
+      it.insumo_id = achado ? achado.id : null;
+      if (achado) it.busca = rotuloInsumo(achado);
+      render(); return;
+    }
+    if (campo === "unidade") { itens[k].unidade = el.value; render(); return; }
+    if (campo === "novo_tipo") { itens[k].novo_tipo = el.value; return; }
+    if (campo === "despesa_centro") { itens[k].despesa_centro = el.value; return; }
+    if (campo === "pago_em") { pag.pago_em = el.value; return; }
+    if (campo === "venc") { pag.vencimentos[Number(el.dataset.i)] = el.value; return; }
+    if (["quantidade", "preco_unitario", "total"].includes(campo)) render(); // reavalia avisos
+  });
+  function atualizaTotalDe(k) {
+    const el = $app.querySelector(`input[data-campo="total"][data-k="${k}"]`);
+    if (el) el.value = fmt(r2(itens[k].quantidade * itens[k].preco_unitario));
+    atualizaRodape();
+  }
+  function atualizaPrecoDe(k) {
+    const el = $app.querySelector(`input[data-campo="preco_unitario"][data-k="${k}"]`);
+    if (el) el.value = fmt(itens[k].preco_unitario, 4);
+    atualizaRodape();
+  }
+  function atualizaRodape() {
+    const total = r2(itens.filter((i) => !i.remover).reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
+    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
+  }
+  $app.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-acao]"); if (!el) return;
+    const a = el.dataset.acao, k = Number(el.dataset.k);
+    if (a === "modo") { itens[k].modo = el.dataset.v; if (el.dataset.v !== "nao") itens[k].despesa_centro = ""; }
+    if (a === "tirar") itens[k].remover = true;
+    if (a === "add") itens.push({ id: null, nome_lido: "", quantidade: 1, unidade: "un", preco_unitario: 0, modo: "estoque",
+      insumo_id: null, despesa_centro: "", novo_nome: "", novo_tipo: "", busca: "", remover: false, convertido: true });
+    if (a === "usarUnid") { const ins = insumoPorId(itens[k].insumo_id); if (ins) itens[k].unidade = ins.unidade; }
+    if (a === "pacote") { const n = Number(el.dataset.n), it = itens[k]; const t = it.quantidade * it.preco_unitario;
+      it.quantidade = r4(it.quantidade * n); it.preco_unitario = r4(t / it.quantidade); it.convertido = true; }
+    if (a === "forma") pag.forma = el.dataset.v;
+    if (a === "pagoHoje") pag.pago_em = D.hoje;
+    if (a === "pagoCompra") pag.pago_em = cab.data || D.hoje;
+    if (a === "prazo") {
+      const base = cab.data || D.hoje;
+      pag.vencimentos = el.dataset.v === "segunda" ? [proxSegunda(base)] : el.dataset.v.split(",").map((d) => somaDias(base, Number(d)));
+    }
+    if (a === "maisVenc") { const ult = pag.vencimentos[pag.vencimentos.length - 1] || cab.data || D.hoje; pag.vencimentos.push(somaDias(ult, 30)); }
+    if (a === "tiraVenc") pag.vencimentos.splice(Number(el.dataset.i), 1);
+    render();
+  });
+
+  // ---------- confirmar ----------
+  function validar() {
+    const vivos = itens.filter((i) => !i.remover);
+    if (!cab.fornecedor.trim()) return "Falta o fornecedor.";
+    if (!vivos.length) return "O pedido está sem itens.";
+    for (const [k, it] of itens.entries()) {
+      if (it.remover) continue;
+      const n = `Item ${k + 1}`;
+      if (it.modo === "estoque") {
+        const ins = insumoPorId(it.insumo_id);
+        if (!ins) return `${n}: escolha um produto da lista (ou cadastre novo / não é insumo).`;
+        if (ins.unidade !== it.unidade) return `${n}: a unidade tem que ser ${ins.unidade}, igual ao cadastro.`;
+      }
+      if (it.modo === "novo" && (!it.novo_nome.trim() || !it.novo_tipo)) return `${n}: dê nome e tipo ao produto novo.`;
+      if (it.modo === "nao" && !it.despesa_centro) return `${n}: escolha o centro de custo.`;
+      if (!(it.quantidade > 0)) return `${n}: quantidade tem que ser maior que zero.`;
+      if (it.modo !== "nao" && !(it.preco_unitario > 0)) return `${n}: falta o preço.`;
+    }
+    if (pag.forma === "boleto" && !pag.vencimentos.filter(Boolean).length) return "A prazo: informe pelo menos um vencimento.";
+    if (pag.forma !== "boleto" && !pag.pago_em) return "Informe o dia do pagamento.";
+    return "";
+  }
+  $btn.addEventListener("click", async () => {
+    cab.fornecedor = (document.getElementById("fornecedor") || {}).value ?? cab.fornecedor;
+    const erro = validar();
+    $erroRodape.innerHTML = erro ? `<div class="erro">${esc(erro)}</div>` : "";
+    if (erro) return;
+    $btn.disabled = true; $btn.textContent = "Lançando…";
+    try {
+      const r = await chamar({
+        acao: "confirmar", fornecedor: cab.fornecedor, data: cab.data,
+        forma: pag.forma, pago_em: pag.pago_em, vencimentos: pag.vencimentos,
+        itens: itens.map((it) => ({
+          id: it.id, remover: it.remover, nome_lido: it.nome_lido || it.novo_nome || it.busca,
+          quantidade: it.quantidade, unidade: it.unidade, preco_unitario: it.preco_unitario,
+          insumo_id: it.modo === "estoque" ? it.insumo_id : null,
+          novo_nome: it.modo === "novo" ? it.novo_nome.trim() : null,
+          novo_tipo: it.modo === "novo" ? it.novo_tipo : null,
+          despesa_centro: it.modo === "nao" ? it.despesa_centro : null,
+        })),
+      });
+      const res = r.resultado || {};
+      $rodape.style.display = "none";
+      $app.innerHTML = `<div class="centro" style="color:#22231F">
+        <div style="font-size:44px">✅</div><h1>Lançado</h1>
+        <div class="sub">${esc(res.fornecedor || cab.fornecedor)} · ${brl(res.valor_total)}<br>
+        ${res.entradas_estoque || 0} entrada(s) no estoque · ${(res.contas || []).length} conta(s) a pagar</div>
+        <div class="sub">O robô já avisou no grupo. Pode fechar esta janela.</div></div>`;
+    } catch (e) {
+      $erroRodape.innerHTML = `<div class="erro">${esc(e.message)}</div>`;
+      $btn.disabled = false; atualizaRodape();
+    }
+  });
+
+  carregar();
+})();
+</script>
+</body>
+</html>
