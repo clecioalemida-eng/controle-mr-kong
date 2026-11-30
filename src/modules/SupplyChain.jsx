@@ -9,6 +9,7 @@ import Insumos from "./Insumos";
 import CurvaABC from "./CurvaABC";
 import ArrumarCadastro from "./ArrumarCadastro";
 import HistoricoPrecos from "./HistoricoPrecos";
+import HistoricoPedidos from "./HistoricoPedidos";
 // ---------------------------------------------------------------------------
 // Supply Chain — a cadeia de suprimento inteira num lugar só.
 //
@@ -23,6 +24,9 @@ import HistoricoPrecos from "./HistoricoPrecos";
 // ---------------------------------------------------------------------------
 const ABAS = [
   { chave: "notas", label: "Notas" },
+  // Histórico de pedidos (30/11/2026): a nota confirmada sai de Notas e
+  // vem pra cá. Usa a permissão de Notas: quem confere nota vê o histórico.
+  { chave: "historico", label: "Histórico de pedidos", permissao: "notas" },
   { chave: "compras", label: "Compras" },
   { chave: "insumos", label: "Insumos" },
   // Arrumar o cadastro e Preços (migração 195) usam permissões que já
@@ -66,6 +70,7 @@ export default function SupplyChain({ onVoltar, permissoes, abaInicial, onAba })
               ))}
             </div>
             {aba === "notas" && <NotasFiscais />}
+            {aba === "historico" && <HistoricoPedidos />}
             {aba === "compras" && <Estoque />}
             {aba === "insumos" && <Insumos permissoes={permissoes} />}
             {aba === "fichas" && <FichasTecnicas />}
