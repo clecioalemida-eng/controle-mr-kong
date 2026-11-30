@@ -446,7 +446,12 @@ export default function NotasFiscais() {
         ));
       }
     }
-    const { data, error } = await supabase.from("documentos_compra").select("*").order("criado_em", { ascending: false }).limit(30);
+    // Regra de 30/11/2026: Notas mostra só o que espera conferência (ou
+    // ainda está sendo lido, ou deu erro). Confirmou, vai pra aba
+    // "Histórico de pedidos" do Supply Chain.
+    const { data, error } = await supabase.from("documentos_compra").select("*")
+      .neq("status", "confirmado")
+      .order("criado_em", { ascending: false }).limit(60);
     if (error) setErro(error.message);
     setDocumentos(data || []);
     setCarregando(false);
@@ -1041,7 +1046,7 @@ export default function NotasFiscais() {
       )}
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-        <div style={{ ...sectionLabel, marginBottom: 0 }}>Documentos recebidos</div>
+        <div style={{ ...sectionLabel, marginBottom: 0 }}>Esperando conferência</div>
         <div style={{ display: "flex", gap: 12 }}>
           <button onClick={() => setTela("historico")} style={{ ...linkBtn, fontSize: 12 }}>Histórico</button>
           <button onClick={() => setTela("regras")} style={{ ...linkBtn, fontSize: 12 }}>Regras de produto</button>
@@ -1118,7 +1123,7 @@ export default function NotasFiscais() {
               <span style={{ ...pill, ...STATUS_ESTILO[d.status], whiteSpace: "nowrap", flexShrink: 0 }}>{STATUS_LABEL[d.status]}</span>
             </div>
           ))}
-          {documentos.length === 0 && <div style={{ fontSize: 13, color: "#8A8778" }}>Nenhum documento enviado ainda.</div>}
+          {documentos.length === 0 && <div style={{ fontSize: 13, color: "#8A8778" }}>Nenhuma nota esperando conferência. As confirmadas ficam em Histórico de pedidos.</div>}
           {documentos.length >= 30 && (
             <div style={{ fontSize: 11.5, color: "#8A8778", gridColumn: "1 / -1" }}>
               Mostrando as 30 últimas. Nota de mês passado está em{" "}
