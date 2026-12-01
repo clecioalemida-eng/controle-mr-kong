@@ -7,6 +7,7 @@ import {
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
 import { useParecidos, AvisoParecidos, EscolherTipo, esquecerInsumos } from "./AvisoParecidos";
 import { buscarCentrosDespesa } from "../lib/centrosCusto";
+import NovoCentro from "./NovoCentro";
 const UNIDADES = ["un", "g", "kg", "ml", "l"];
 // Para onde vai o item de nota que NÃO é insumo (migração 171).
 //
@@ -2480,6 +2481,10 @@ function Conferencia({ documento, onVoltar }) {
                           </button>
                         );
                       })}
+                      <NovoCentro modo="pilula" onCriado={({ centro, lista }) => {
+                        DESTINOS_NAO_INSUMO = lista; setDestinosProntos((x) => x + 1);
+                        return marcarNaoInsumo(item, centro.valor);
+                      }} />
                     </div>
                     <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 9 }}>
                       <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11, color: "#22231F", cursor: "pointer" }}>
@@ -2640,6 +2645,10 @@ function Conferencia({ documento, onVoltar }) {
                                 </button>
                               );
                             })}
+                            <NovoCentro modo="pilula" onCriado={({ centro, lista }) => {
+                              DESTINOS_NAO_INSUMO = lista; setDestinosProntos((x) => x + 1);
+                              setFormEdicao((f) => ({ ...f, despesa_centro: centro.valor }));
+                            }} />
                           </div>
                           <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11, color: "#22231F", cursor: "pointer", marginTop: 9 }}>
                             <input type="checkbox" checked={lembrarNaoInsumo} onChange={(e) => setLembrarNaoInsumo(e.target.checked)} />
