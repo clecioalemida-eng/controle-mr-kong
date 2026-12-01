@@ -43,6 +43,9 @@ export default function ArrumarCadastro({ irPara }) {
   // "Não é estoque": os centros de custo do Contas a pagar (DRE → Listas)
   const [centros, setCentros] = useState(CENTROS_DESPESA_PADRAO);
   const [menuAberto, setMenuAberto] = useState(null);
+  // "Ficar com…" não junta direto: abre a confirmação na linha (juntar
+  // apaga um dos cadastros e não tem desfazer).
+  const [confirmar, setConfirmar] = useState(null); // { chave, origem, destino }
   useEffect(() => { buscarCentrosDespesa().then(setCentros); }, []);
 
   const carregar = useCallback(async () => {
@@ -170,17 +173,27 @@ export default function ArrumarCadastro({ irPara }) {
                 {[[p.a, p.b], [p.b, p.a]].map(([origem, destino], k) => (
                   <button key={k} disabled={unidDif || !!ocupado} title={unidDif ? "Unidades diferentes: não dá para juntar daqui" : ""}
                     style={estilo(k === 0 && destino.fichas > 0 ? btnEscuro : btnClaro, unidDif || !!ocupado)}
-                    onClick={() => agir(p.chave, async () => {
-                      const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: origem.id, p_destino: destino.id });
-                      if (error) throw error;
-                      setAviso(`"${origem.nome}" foi juntado em "${destino.nome}".`);
-                    })}>
+                    onClick={() => setConfirmar({ chave: p.chave, origem, destino })}>
                     {ocupado === p.chave ? "Juntando…" : `Ficar com "${destino.nome}"`}
                   </button>
                 ))}
                 <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado}
-                  onClick={() => agir(p.chave, () => decidir(p.chave, "diferentes"))}>Não são</button>
+                  onClick={() => { setConfirmar(null); agir(p.chave, () => decidir(p.chave, "diferentes")); }}>Não são</button>
               </div>
+              {confirmar?.chave === p.chave && (
+                <ConfirmarJuntar origem={confirmar.origem} destino={confirmar.destino} ocupado={!!ocupado}
+                  onCancelar={() => setConfirmar(null)}
+                  onNaoSao={() => { setConfirmar(null); agir(p.chave, () => decidir(p.chave, "diferentes")); }}
+                  onJuntar={() => {
+                    const { origem, destino } = confirmar;
+                    setConfirmar(null);
+                    agir(p.chave, async () => {
+                      const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: origem.id, p_destino: destino.id });
+                      if (error) throw error;
+                      setAviso(`"${origem.nome}" foi juntado em "${destino.nome}".`);
+                    });
+                  }} />
+              )}
               <Resposta id={p.chave} />
             </div>
           );
@@ -408,6 +421,7 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
     setAviso(`"${i.nome}" agora se chama "${nome}". O nome antigo virou apelido para as próximas notas.`);
     setEditando(false);
   });
+  const [alvoJuntar, setAlvoJuntar] = useState(null); // confirmação do "Juntar com este"
   const juntar = (alvo) => agir(i.id, async () => {
     if (alvo.unidade !== i.unidade) throw new Error(`Unidades diferentes (${i.unidade} e ${alvo.unidade}): troque a unidade de um deles na aba Insumos antes de juntar.`);
     const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: i.id, p_destino: alvo.id });
@@ -441,7 +455,13 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
           </div>
           {mudou && (
             <AvisoParecidos lista={lista} rotuloUsar="Juntar com este" confirmado={outro}
-              onConfirmar={() => setOutro(true)} onUsar={juntar} />
+              onConfirmar={() => setOutro(true)} onUsar={(alvo) => setAlvoJuntar(alvo)} />
+          )}
+          {alvoJuntar && (
+            <ConfirmarJuntar origem={i} destino={alvoJuntar} ocupado={!!ocupado}
+              onCancelar={() => setAlvoJuntar(null)}
+              onNaoSao={() => setAlvoJuntar(null)} rotuloNaoSao="Não é o mesmo"
+              onJuntar={() => { const alvo = alvoJuntar; setAlvoJuntar(null); juntar(alvo); }} />
           )}
           <div style={{ background: "#F7F3E9", borderRadius: 9, padding: "8px 10px", marginTop: 6, fontSize: 12, color: "#5C5A4E", lineHeight: 1.6 }}>
             {i.compras === 0 ? "Nunca veio em nota: o nome é o do cadastro ou da ficha."
@@ -457,6 +477,37 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// Confirmação antes de juntar: diz o que passa de um para o outro e que
+// não tem desfazer. Juntar apaga o cadastro de origem (juntar_insumos).
+function ConfirmarJuntar({ origem, destino, ocupado, onJuntar, onNaoSao, onCancelar, rotuloNaoSao = "Não são" }) {
+  const n = (v) => Number(v) || 0;
+  const plural = (q, um, varios) => `${q} ${q === 1 ? um : varios}`;
+  const leva = [];
+  if (n(origem.fichas) > 0) leva.push(`${plural(n(origem.fichas), "ficha técnica passa", "fichas técnicas passam")} a usar "${destino.nome}"`);
+  if (n(origem.compras) > 0) leva.push(`${plural(n(origem.compras), "compra vai", "compras vão")} para "${destino.nome}", com o estoque e o histórico de preços`);
+  return (
+    <div onClick={(e) => e.stopPropagation()}
+      style={{ width: "100%", marginTop: 8, background: "#FDF6EC", border: "1px solid #E8D48A", borderRadius: 10, padding: "10px 12px", color: "#5C4A0E" }}>
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+        Juntar "{origem.nome}" em "{destino.nome}"?
+      </div>
+      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.7 }}>
+        {leva.map((t, k) => <li key={k}>{t}</li>)}
+        <li>"{origem.nome}" deixa de existir e vira apelido de "{destino.nome}": a próxima nota com esse nome entra como "{destino.nome}"</li>
+        <li><b>Não tem botão de desfazer</b></li>
+      </ul>
+      <div style={{ fontSize: 12, marginTop: 8, lineHeight: 1.6 }}>
+        Só junte se for <b>o mesmo produto</b> com outro nome. Se um é feito com o outro, ou é parecido mas diferente, não junte.
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+        <button disabled={ocupado} onClick={onJuntar} style={estilo(btnEscuro, ocupado)}>Sim, é o mesmo produto: juntar</button>
+        <button disabled={ocupado} onClick={onNaoSao} style={estilo(btnClaro, ocupado)}>{rotuloNaoSao}</button>
+        <button onClick={onCancelar} style={{ border: "none", background: "none", color: CINZA, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>cancelar</button>
+      </div>
     </div>
   );
 }
