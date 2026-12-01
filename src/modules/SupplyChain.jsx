@@ -10,6 +10,7 @@ import CurvaABC from "./CurvaABC";
 import ArrumarCadastro from "./ArrumarCadastro";
 import HistoricoPrecos from "./HistoricoPrecos";
 import HistoricoPedidos from "./HistoricoPedidos";
+import SaidaPorVenda from "./SaidaPorVenda";
 // ---------------------------------------------------------------------------
 // Supply Chain — a cadeia de suprimento inteira num lugar só.
 //
@@ -29,6 +30,9 @@ const ABAS = [
   { chave: "historico", label: "Histórico de pedidos", permissao: "notas" },
   { chave: "compras", label: "Compras" },
   { chave: "insumos", label: "Insumos" },
+  // Fase 2 do estoque (migração 223): a venda baixa o estoque pela ficha.
+  // Mesma permissão de Insumos: quem vê insumo vê o que saiu dele.
+  { chave: "saida", label: "Saída por venda", permissao: "insumos" },
   // Arrumar o cadastro e Preços (migração 195) usam permissões que já
   // existem: quem mexe em insumo arruma o cadastro; quem compra vê preço.
   { chave: "arrumar", label: "Arrumar o cadastro", permissao: "insumos" },
@@ -73,6 +77,7 @@ export default function SupplyChain({ onVoltar, permissoes, abaInicial, onAba })
             {aba === "historico" && <HistoricoPedidos />}
             {aba === "compras" && <Estoque />}
             {aba === "insumos" && <Insumos permissoes={permissoes} />}
+            {aba === "saida" && <SaidaPorVenda irPara={setAba} />}
             {aba === "fichas" && <FichasTecnicas />}
             {aba === "curvaabc" && <CurvaABC />}
             {aba === "arrumar" && <ArrumarCadastro irPara={setAba} />}
