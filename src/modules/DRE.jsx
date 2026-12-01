@@ -1850,6 +1850,8 @@ const TITULO_LISTA = {
   categoria_recorrente: "categoria",
   centro_custo: "centro de custo",
 };
+// "Nova forma de pagamento", "Nova categoria", mas "Novo centro de custo"
+const NOVA_LISTA = { centro_custo: "Novo" };
 
 function ListaSimples({ lista }) {
   const [opcoes, setOpcoes] = useState(null);
@@ -1956,7 +1958,7 @@ function ListaSimples({ lista }) {
 
       {!criando && !editando && (
         <button onClick={abrirNova} style={{ ...btnSecondary, width: "100%", display: "flex", justifyContent: "center", gap: 6, marginBottom: 14 }}>
-          <Plus size={14} /> Nova {TITULO_LISTA[lista]}
+          <Plus size={14} /> {NOVA_LISTA[lista] || "Nova"} {TITULO_LISTA[lista]}
         </button>
       )}
 
