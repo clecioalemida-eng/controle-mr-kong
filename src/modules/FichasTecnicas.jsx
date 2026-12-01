@@ -338,6 +338,11 @@ export default function FichasTecnicas() {
   const [irmaos, setIrmaos] = useState(null);
   const [juntando, setJuntando] = useState(null);
   const [verIrmaos, setVerIrmaos] = useState(false);
+  // Pares marcados como "Não são o mesmo" (migração 221). null = a tabela
+  // ainda não existe.
+  const [diferentes, setDiferentes] = useState(null);
+  const [ultimoDiferente, setUltimoDiferente] = useState(null); // para o "desfazer"
+  const [verDiferentes, setVerDiferentes] = useState(false);
   const [erro, setErro] = useState("");
   const [pratoAtual, setPratoAtual] = useState(null);
   const [busca, setBusca] = useState("");
@@ -385,12 +390,40 @@ export default function FichasTecnicas() {
   }, []);
 
   const carregarIrmaos = useCallback(async () => {
-    const { data, error } = await supabase.rpc("pratos_irmaos", { p_dias: 90 });
+    const [r, rDif] = await Promise.all([
+      supabase.rpc("pratos_irmaos", { p_dias: 90 }),
+      supabase.from("pratos_diferentes").select("a_id, b_id"),
+    ]);
+    // Sem a migração 221 a tabela não existe: o botão "Não são o mesmo"
+    // não aparece, e o resto continua igual.
+    if (rDif.error) setDiferentes(null);
+    else setDiferentes(new Set((rDif.data || []).map((d) => chavePar(d.a_id, d.b_id))));
     // Sem a migracao 106 a funcao nao existe. Nao e erro pra mostrar: o
     // painel simplesmente nao aparece.
-    if (error) { setIrmaos([]); return; }
-    setIrmaos(data || []);
+    if (r.error) { setIrmaos([]); return; }
+    setIrmaos(r.data || []);
   }, []);
+
+  // "Não são o mesmo": guarda o par em pratos_diferentes (migração 221) e
+  // ele sai da lista. O menor id vai em a_id, como a tabela exige.
+  const marcarDiferentes = async (par) => {
+    const [a, b] = [par.a_id, par.b_id].sort();
+    setJuntando(par.a_id + par.b_id);
+    setErro("");
+    const { error } = await supabase.from("pratos_diferentes").insert({ a_id: a, b_id: b });
+    setJuntando(null);
+    if (error && error.code !== "23505") { setErro(error.message); return; }
+    setDiferentes((s) => new Set([...(s || []), chavePar(a, b)]));
+    setUltimoDiferente(par);
+  };
+  const desfazerDiferentes = async (par) => {
+    const [a, b] = [par.a_id, par.b_id].sort();
+    setErro("");
+    const { error } = await supabase.from("pratos_diferentes").delete().eq("a_id", a).eq("b_id", b);
+    if (error) { setErro(error.message); return; }
+    setDiferentes((s) => { const n = new Set(s || []); n.delete(chavePar(a, b)); return n; });
+    if (ultimoDiferente && chavePar(ultimoDiferente.a_id, ultimoDiferente.b_id) === chavePar(a, b)) setUltimoDiferente(null);
+  };
 
   const juntar = async (par, vencedorId, perdedorId) => {
     setJuntando(par.a_id + par.b_id);
@@ -729,59 +762,118 @@ export default function FichasTecnicas() {
           com venda e ficha dos dois lados: é olhando isso que se decide
           qual fica. Quem decide é você; o sistema só junta.
           --------------------------------------------------------------- */}
-      {irmaos && irmaos.length > 0 && (
+      {irmaos && irmaos.length > 0 && (() => {
+        const marcado = (par) => diferentes && diferentes.has(chavePar(par.a_id, par.b_id));
+        const paraRevisar = irmaos.filter((par) => !marcado(par));
+        const jaMarcados = irmaos.filter(marcado);
+        const caixaPar = { marginTop: 10, paddingTop: 10, borderTop: "1px solid #EFE2C0" };
+        const cartoes = (par, comBotao) => (
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-start" }}>
+            {[
+              { id: par.a_id, nome: par.a_nome, cod: par.a_codigo, linha: par.a_linha, ins: par.a_insumos, vend: par.a_vendas, outro: par.b_id },
+              { id: par.b_id, nome: par.b_nome, cod: par.b_codigo, linha: par.b_linha, ins: par.b_insumos, vend: par.b_vendas, outro: par.a_id },
+            ].map((lado) => (
+              <div key={lado.id} style={{ flex: 1, minWidth: 210, background: "#FFFFFF",
+                                          border: "1px solid #E8E2D2", borderRadius: 10, padding: "9px 11px" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>{lado.nome}</div>
+                <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2, lineHeight: 1.5 }}>
+                  {lado.linha} · {lado.ins} {lado.ins === 1 ? "insumo" : "insumos"} na ficha
+                  {lado.cod ? ` · código ${lado.cod}` : " · sem código"}
+                  <br />
+                  vendeu {brl(Number(lado.vend) || 0)} em 90 dias
+                </div>
+                {comBotao && (
+                  <button onClick={() => juntar(par, lado.id, lado.outro)}
+                          disabled={juntando === par.a_id + par.b_id}
+                          style={{ marginTop: 7, background: "#22231F", color: "#F3EFE3", border: "none",
+                                   borderRadius: 7, padding: "6px 10px", fontSize: 11, fontWeight: 700,
+                                   cursor: "pointer", fontFamily: "inherit",
+                                   opacity: juntando === par.a_id + par.b_id ? 0.5 : 1 }}>
+                    {juntando === par.a_id + par.b_id ? "aguarde…" : "Este fica"}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+        return (
         <div style={{ ...cardStyle, marginBottom: 10, padding: "11px 14px",
                       background: "#FDF6EC", border: "1px solid #E8D48A" }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <div style={{ fontSize: 12.5, lineHeight: 1.6, flex: 1, minWidth: 220, color: "#7A6A1E" }}>
-              <b>{irmaos.length} par{irmaos.length === 1 ? "" : "es"} de prato com nome parecido.</b>{" "}
-              Se for o mesmo produto, a venda está indo num e a ficha ficou no outro — e o custo
-              some da conta.
+              {paraRevisar.length > 0 ? (
+                <>
+                  <b>{paraRevisar.length} par{paraRevisar.length === 1 ? "" : "es"} de prato com nome parecido.</b>{" "}
+                  Se for o mesmo produto, a venda está indo num e a ficha ficou no outro — e o custo
+                  some da conta.
+                </>
+              ) : (
+                <b>Nenhum par de prato parecido para revisar.</b>
+              )}
             </div>
             <button onClick={() => setVerIrmaos((v) => !v)} style={{ ...linkBtn, fontSize: 12 }}>
               {verIrmaos ? "esconder" : "revisar"}
             </button>
           </div>
 
-          {verIrmaos && irmaos.map((par) => (
-            <div key={par.a_id + par.b_id}
-                 style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #EFE2C0",
-                          display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-start" }}>
-              {[
-                { id: par.a_id, nome: par.a_nome, cod: par.a_codigo, linha: par.a_linha, ins: par.a_insumos, vend: par.a_vendas, outro: par.b_id },
-                { id: par.b_id, nome: par.b_nome, cod: par.b_codigo, linha: par.b_linha, ins: par.b_insumos, vend: par.b_vendas, outro: par.a_id },
-              ].map((lado) => (
-                <div key={lado.id} style={{ flex: 1, minWidth: 210, background: "#FFFFFF",
-                                            border: "1px solid #E8E2D2", borderRadius: 10, padding: "9px 11px" }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 700 }}>{lado.nome}</div>
-                  <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2, lineHeight: 1.5 }}>
-                    {lado.linha} · {lado.ins} {lado.ins === 1 ? "insumo" : "insumos"} na ficha
-                    {lado.cod ? ` · código ${lado.cod}` : " · sem código"}
-                    <br />
-                    vendeu {brl(Number(lado.vend) || 0)} em 90 dias
-                  </div>
-                  <button onClick={() => juntar(par, lado.id, lado.outro)}
+          {verIrmaos && paraRevisar.map((par) => (
+            <div key={par.a_id + par.b_id} style={caixaPar}>
+              {cartoes(par, true)}
+              {diferentes && (
+                <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 11, color: "#7A6A1E" }}>são produtos diferentes?</span>
+                  <button onClick={() => marcarDiferentes(par)}
                           disabled={juntando === par.a_id + par.b_id}
-                          style={{ marginTop: 7, background: "#22231F", color: "#F3EFE3", border: "none",
-                                   borderRadius: 7, padding: "6px 10px", fontSize: 11, fontWeight: 700,
-                                   cursor: "pointer", fontFamily: "inherit" }}>
-                    {juntando === par.a_id + par.b_id ? "juntando…" : "Este fica"}
+                          style={{ background: "#FFFFFF", color: "#22231F", border: "1px solid #C9C2AE",
+                                   borderRadius: 7, padding: "5px 10px", fontSize: 11, fontWeight: 700,
+                                   cursor: "pointer", fontFamily: "inherit",
+                                   opacity: juntando === par.a_id + par.b_id ? 0.5 : 1 }}>
+                    ✕ Não são o mesmo
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {verIrmaos && ultimoDiferente && marcado(ultimoDiferente) && (
+            <div style={{ ...caixaPar, fontSize: 12, color: "#3B6D11", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span>✓ {ultimoDiferente.a_nome} e {ultimoDiferente.b_nome}: anotado como diferentes. Não aparecem mais aqui.</span>
+              <button onClick={() => desfazerDiferentes(ultimoDiferente)} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", textDecoration: "underline" }}>
+                desfazer
+              </button>
+            </div>
+          )}
+
+          {verIrmaos && jaMarcados.length > 0 && (
+            <div style={{ ...caixaPar, fontSize: 11, color: "#7A6A1E" }}>
+              {paraRevisar.length} par{paraRevisar.length === 1 ? "" : "es"} para revisar ·{" "}
+              <button onClick={() => setVerDiferentes((v) => !v)} style={{ ...linkBtn, fontSize: 11, textDecoration: "underline" }}>
+                {verDiferentes ? "esconder" : "ver"} {jaMarcados.length === 1 ? "o marcado" : `os ${jaMarcados.length} marcados`} como diferentes
+              </button>
+              {verDiferentes && jaMarcados.map((par) => (
+                <div key={par.a_id + par.b_id} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6, flexWrap: "wrap", fontSize: 12, color: "#22231F" }}>
+                  <span style={{ flex: 1, minWidth: 200 }}>{par.a_nome} <span style={{ color: "#8A8778" }}>×</span> {par.b_nome}</span>
+                  <button onClick={() => desfazerDiferentes(par)} style={{ ...linkBtn, fontSize: 11, color: "#8A8778", textDecoration: "underline" }}>
+                    voltar para a revisão
                   </button>
                 </div>
               ))}
             </div>
-          ))}
+          )}
 
-          {verIrmaos && (
+          {verIrmaos && paraRevisar.length > 0 && (
             <div style={{ fontSize: 10.5, color: "#7A6A1E", marginTop: 9, lineHeight: 1.6 }}>
               <b>“Este fica”</b> leva pro escolhido a ficha, o código e o histórico do outro, e
               transforma o nome do outro em apelido — a venda antiga continua achando dono, nada é
-              perdido. O prato que sai fica escondido, não apagado. Se os dois forem produtos
-              diferentes de verdade, é só não mexer.
+              perdido. O prato que sai fica escondido, não apagado.
+              {diferentes
+                ? <> Se forem produtos diferentes de verdade, <b>“Não são o mesmo”</b> tira o par desta lista.</>
+                : " Se os dois forem produtos diferentes de verdade, é só não mexer."}
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* preços vindos do CardápioWeb */}
       <div style={{ ...cardStyle, marginBottom: 10, padding: "11px 14px" }}>
@@ -1887,6 +1979,8 @@ const itemRow = { display: "flex", alignItems: "center", justifyContent: "space-
 const ghostIconBtn = { border: "none", background: "none", color: "#8A8778", cursor: "pointer", padding: 2, display: "flex" };
 const btnPrimary = { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: "#22231F", color: "#F3EFE3", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" };
 const btnSecondary = { background: "#F6F1E7", border: "1px solid #E8E2D2", color: "#22231F", borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
+// um par de pratos, na mesma ordem que a tabela pratos_diferentes guarda
+function chavePar(a, b) { return a < b ? `${a}|${b}` : `${b}|${a}`; }
 const linkBtn = { background: "none", border: "none", color: "#8A6A0F", fontSize: 13, fontWeight: 600, cursor: "pointer", padding: 0, textAlign: "left" };
 const sectionLabel = { fontSize: 12, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: "#8A8778", marginBottom: 8 };
 const pill = { fontSize: 12, fontWeight: 700, padding: "3px 9px", borderRadius: 999 };
