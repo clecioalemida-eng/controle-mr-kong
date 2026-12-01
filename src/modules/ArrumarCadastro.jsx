@@ -25,6 +25,7 @@ import { supabase } from "../lib/supabaseClient";
 import { parecenca, chaveNome, parecidos } from "../lib/insumoParecido";
 import { TIPOS_INSUMO, EscolherTipo, esquecerInsumos, useParecidos, AvisoParecidos } from "./AvisoParecidos";
 import { buscarCentrosDespesa, CENTROS_DESPESA_PADRAO, AJUDA_CENTRO } from "../lib/centrosCusto";
+import NovoCentro from "./NovoCentro";
 
 const ESCURO = "#22231F", CINZA = "#8A8778";
 
@@ -60,6 +61,13 @@ export default function ArrumarCadastro({ irPara }) {
     if (error) throw new Error(/relation .* does not exist|schema cache/i.test(error.message || "") ? "Falta rodar a migração 195 no Supabase." : error.message);
     return true;
   };
+  // "Não é estoque" → despesa do centro escolhido (ou do recém-criado)
+  const marcarDespesa = (i, c) => agir(i.id, async () => {
+    setMenuAberto(null);
+    const { error } = await supabase.rpc("marcar_como_despesa", { p_insumo: i.id, p_centro: c.valor });
+    if (error) throw new Error(/does not exist|schema cache|Could not find|check constraint|violates/i.test(error.message || "") ? "Falta rodar a migração 200 no Supabase." : error.message);
+    setAviso(`"${i.nome}" virou despesa de ${c.rotulo}: as próximas notas com esse nome entram assim, sem estoque.`);
+  });
   const agir = async (id, fn) => {
     setOcupado(id); setErro(""); setAviso(""); setNaLinha(null);
     try {
@@ -208,19 +216,12 @@ export default function ArrumarCadastro({ irPara }) {
               <div style={{ width: "100%", display: "flex", justifyContent: "flex-end" }}>
                 <div style={{ border: "1px solid #E8E2D2", borderRadius: 10, background: "#FFFFFF", padding: "4px 0", width: "min(360px, 100%)" }}>
                   {centros.map((c) => (
-                    <div key={c.valor} onClick={() => agir(i.id, async () => {
-                      setMenuAberto(null);
-                      const { error } = await supabase.rpc("marcar_como_despesa", { p_insumo: i.id, p_centro: c.valor });
-                      if (error) throw new Error(/does not exist|schema cache|Could not find|check constraint|violates/i.test(error.message || "") ? "Falta rodar a migração 200 no Supabase." : error.message);
-                      setAviso(`"${i.nome}" virou despesa de ${c.rotulo}: as próximas notas com esse nome entram assim, sem estoque.`);
-                    })} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "7px 12px", fontSize: 12.5, cursor: "pointer", color: ESCURO }}>
+                    <div key={c.valor} onClick={() => marcarDespesa(i, c)} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "7px 12px", fontSize: 12.5, cursor: "pointer", color: ESCURO }}>
                       <span>{c.rotulo}</span>
                       <span style={{ color: CINZA, fontSize: 11.5, textAlign: "right" }}>{AJUDA_CENTRO[c.valor] || ""}</span>
                     </div>
                   ))}
-                  <div style={{ borderTop: "1px solid #EFE9DA", marginTop: 4, padding: "7px 12px 4px", fontSize: 11.5, color: CINZA }}>
-                    Falta algum? Crie em Financeiro → DRE → Listas → Centros de custo.
-                  </div>
+                  <NovoCentro onCriado={({ centro, lista }) => { setCentros(lista); marcarDespesa(i, centro); }} />
                 </div>
               </div>
             )}
