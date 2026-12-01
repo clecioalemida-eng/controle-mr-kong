@@ -48,3 +48,56 @@ export async function buscarCentrosDespesa() {
   return cache;
 }
 export const CENTROS_DESPESA_PADRAO = [...PADRAO, NAO_PRODUTO];
+
+// mesma regra do DRE → Listas para montar a chave a partir do nome
+export function chaveCentro(texto) {
+  return String(texto || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().trim()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+}
+
+// "+ Criar novo centro": grava na lista de centros de custo do DRE → Listas
+// (listas_opcoes) e devolve { centro, lista }. Se já existir um centro com
+// esse nome, mesmo com outra grafia ou desativado, usa o que existe (e
+// reativa) em vez de duplicar.
+export async function criarCentroDespesa(nome) {
+  const rotulo = String(nome || "").trim().replace(/\s+/g, " ");
+  const valor = chaveCentro(rotulo);
+  if (rotulo.length < 3 || !valor) throw new Error("Dê um nome ao centro de custo.");
+  if (valor === "insumos") throw new Error("Insumos é o estoque. Escolha outro nome.");
+  if (valor === "nao_produto") return { centro: NAO_PRODUTO, lista: await buscarCentrosDespesa() };
+
+  const { data: existentes, error: e1 } = await supabase
+    .from("listas_opcoes").select("id, valor, rotulo, ordem, ativo").eq("lista", "centro_custo");
+  if (e1) throw new Error(e1.message);
+  const igual = (existentes || []).find((c) => c.valor === valor || chaveCentro(c.rotulo) === valor);
+
+  let centro;
+  if (igual) {
+    if (!igual.ativo) {
+      const { error } = await supabase.from("listas_opcoes").update({ ativo: true }).eq("id", igual.id);
+      if (error) throw new Error(semPermissao(error));
+    }
+    centro = { valor: igual.valor, rotulo: igual.rotulo };
+  } else {
+    const ordem = Math.max(0, ...(existentes || []).map((c) => Number(c.ordem) || 0)) + 1;
+    const { error } = await supabase.from("listas_opcoes")
+      .insert({ lista: "centro_custo", valor, rotulo, ordem, ativo: true });
+    if (error) throw new Error(semPermissao(error));
+    centro = { valor, rotulo };
+  }
+  cache = null;
+  return { centro, lista: await buscarCentrosDespesa() };
+}
+
+function semPermissao(error) {
+  const m = error?.message || "";
+  if (/row-level security|permission denied|42501/i.test(m)) {
+    return "Seu acesso não deixa criar centro de custo. Peça a quem cuida do Financeiro (DRE → Listas).";
+  }
+  if (/duplicate key|23505/i.test(m)) return "Já existe um centro com esse nome. Feche e abra o menu de novo.";
+  return m;
+}
