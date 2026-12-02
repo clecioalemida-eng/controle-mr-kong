@@ -52,6 +52,19 @@
   .erro { background: #FBE9E9; color: #A32D2D; border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 8px; }
   .venc { display: grid; grid-template-columns: 1fr 34px; gap: 6px; margin-bottom: 6px; align-items: center; }
   .centro { text-align: center; padding: 60px 16px; color: #8A8778; }
+  .ac { position: relative; }
+  .dd { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; background: #fff; border: 1px solid #DCD4BF;
+        border-radius: 10px; margin-top: 4px; box-shadow: 0 8px 24px #0002; overflow: hidden; max-height: 330px; overflow-y: auto; }
+  .dd:empty { display: none; }
+  .op { padding: 10px 12px; border-top: 1px solid #F0EBDD; display: flex; justify-content: space-between; gap: 8px;
+        font-size: 14.5px; cursor: pointer; }
+  .op:first-child { border-top: none; }
+  .op:active, .op:hover { background: #F6F1E7; }
+  .op small { color: #8A8778; font-size: 12px; white-space: nowrap; }
+  .op b { font-weight: 800; }
+  .op.nv { color: #8A6A0F; font-weight: 700; }
+  .ddh { font-size: 11px; color: #8A8778; padding: 6px 12px; background: #F6F1E7; font-weight: 700; }
+  .lidoNota { font-size: 11.5px; color: #8A8778; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -101,6 +114,59 @@
     if (m) return Number(m[1]);
     return null;
   }
+  // "Calda de chocolate" e "calda chocolate" são o mesmo produto (igual ao robô)
+  const LIGACAO = new Set(["de", "da", "do", "das", "dos", "com", "e", "para", "p", "c"]);
+  const chaveNome = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ")
+    .filter((w) => w && !LIGACAO.has(w)).map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w)).join(" ");
+  function acharParecido(nome) {
+    const k = chaveNome(nome); if (!k) return null;
+    const igual = D.insumos.find((i) => chaveNome(i.nome) === k); if (igual) return igual;
+    const pal = new Set(k.split(" ")); let melhor = null;
+    for (const i of D.insumos) {
+      const ki = chaveNome(i.nome).split(" ").filter(Boolean);
+      if (ki.length >= 2 && ki.every((w) => pal.has(w)) && (!melhor || ki.length > chaveNome(melhor.nome).split(" ").length)) melhor = i;
+    }
+    return melhor;
+  }
+  const FORN_VAZIAS = new Set(["ltda", "me", "epp", "eireli", "sa", "s", "a", "cia", "de", "da", "do", "das", "dos", "e"]);
+  const chaveForn = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w && !FORN_VAZIAS.has(w)).join(" ");
+  // cada palavra digitada tem que ser começo de alguma palavra do nome
+  function bate(nome, busca) {
+    const q = norm(busca).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w && !LIGACAO.has(w));
+    if (!q.length) return true;
+    const ws = norm(nome).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter(Boolean);
+    return q.every((t) => ws.some((w) => w.startsWith(t)) || norm(nome).includes(t));
+  }
+  const destacar = (nome, busca) => {
+    const t = norm(busca).split(" ").filter((w) => w.length > 1)[0];
+    if (!t) return esc(nome);
+    const i = norm(nome).indexOf(t);
+    return i < 0 ? esc(nome) : esc(nome.slice(0, i)) + "<b>" + esc(nome.slice(i, i + t.length)) + "</b>" + esc(nome.slice(i + t.length));
+  };
+  const dataCurta = (iso) => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
+  function sugerirFornecedores(texto) {
+    const lista = D.fornecedores.filter((f) => bate(f.nome, texto))
+      .sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "") || a.nome.localeCompare(b.nome)).slice(0, 7);
+    let h = lista.map((f) => `<div class="op" data-escolhe="forn" data-v="${esc(f.nome)}"><span>${destacar(f.nome, texto)}</span><small>${f.ultima ? "última " + dataCurta(f.ultima) : ""}</small></div>`).join("");
+    const t = texto.trim();
+    if (t && !D.fornecedores.some((f) => norm(f.nome) === norm(t)))
+      h += `<div class="op nv" data-escolhe="forn" data-v="${esc(t)}">➕ Usar "${esc(t)}" como fornecedor novo</div>`;
+    return h;
+  }
+  function sugerirProdutos(texto, k) {
+    const kf = chaveForn(cab.fornecedor);
+    const doForn = (i) => kf && (i.forns || []).some((f) => f === kf || f.startsWith(kf) || kf.startsWith(f));
+    const achados = D.insumos.filter((i) => bate(i.nome, texto));
+    const ordem = (a, b) => (norm(a.nome).startsWith(norm(texto)) ? 0 : 1) - (norm(b.nome).startsWith(norm(texto)) ? 0 : 1) || a.nome.localeCompare(b.nome);
+    const grupoA = achados.filter(doForn).sort(ordem).slice(0, 6);
+    const grupoB = texto.trim() ? achados.filter((i) => !doForn(i)).sort(ordem).slice(0, 6) : [];
+    const op = (i) => `<div class="op" data-escolhe="prod" data-k="${k}" data-id="${i.id}"><span>${destacar(i.nome, texto)} · ${esc(i.unidade)}</span><small>${i.preco_ref ? brl(i.preco_ref) : ""}</small></div>`;
+    let h = "";
+    if (grupoA.length) h += `<div class="ddh">Comprados de ${esc(cab.fornecedor)}</div>` + grupoA.map(op).join("");
+    if (grupoB.length) h += (grupoA.length ? `<div class="ddh">Outros do estoque</div>` : "") + grupoB.map(op).join("");
+    if (texto.trim()) h += `<div class="op nv" data-escolhe="novoProd" data-k="${k}" data-v="${esc(texto.trim())}">➕ Cadastrar "${esc(texto.trim())}" como produto novo</div>`;
+    return h;
+  }
   const insumoPorId = (id) => D.insumos.find((i) => i.id === id);
   const rotuloInsumo = (i) => `${i.nome} · ${i.unidade}`;
 
@@ -120,7 +186,12 @@
     if (D.doc.status !== "aguardando_confirmacao") {
       $app.innerHTML = `<div class="centro">✅ Este pedido já foi confirmado.<br><br>Pode fechar esta janela.</div>`; return;
     }
-    cab = { fornecedor: D.doc.fornecedor || "", data: D.doc.data_documento || D.hoje };
+    cab = { fornecedor: D.doc.fornecedor || "", data: D.doc.data_documento || D.hoje, lido: "" };
+    if (D.fornecedor_sugerido) { cab.fornecedor = D.fornecedor_sugerido.nome; cab.lido = D.fornecedor_sugerido.lido; }
+    // item sem produto: se já existe um parecido no estoque, já vem marcado
+    D.itens.forEach((it) => {
+      if (!it.insumo_id && !it.despesa_centro) { const p = acharParecido(it.nome_lido); if (p) it.insumo_id = p.id; }
+    });
     itens = D.itens.map((it) => ({
       id: it.id, nome_lido: it.nome_lido, quantidade: Number(it.quantidade) || 0, unidade: it.unidade || "un",
       preco_unitario: Number(it.preco_unitario) || 0,
@@ -142,11 +213,11 @@
     const vivos = itens.filter((i) => !i.remover);
     const total = r2(vivos.reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
     let h = `<h1>Conferir pedido</h1><div class="sub">Edite o que precisar e confirme no final.</div>`;
-    h += `<div class="card"><div class="g2">
-      <div><div class="mini">Fornecedor</div><input id="fornecedor" value="${esc(cab.fornecedor)}" placeholder="Nome do fornecedor"></div>
+    h += `<div class="card"><div style="display:grid;grid-template-columns:1fr;gap:10px">
+      <div class="ac"><div class="mini">Fornecedor</div><input id="fornecedor" autocomplete="off" value="${esc(cab.fornecedor)}" placeholder="Nome do fornecedor">
+        <div class="dd" id="dd-forn"></div>${cab.lido ? `<div class="lidoNota">lido na nota: ${esc(cab.lido)}</div>` : ""}</div>
       <div><div class="mini">Data da compra</div><input id="data" type="date" value="${esc(cab.data)}"></div>
     </div></div>`;
-    h += `<datalist id="listaInsumos">${D.insumos.map((i) => `<option value="${esc(rotuloInsumo(i))}"></option>`).join("")}</datalist>`;
     itens.forEach((it, k) => { if (!it.remover) h += cardItem(it, k); });
     h += `<button class="link" data-acao="add">+ Adicionar item</button>`;
     h += `<div class="total"><span>Total</span><span>${brl(total)}</span></div>`;
@@ -170,7 +241,10 @@
       <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
 
     let produto = "";
-    if (it.modo === "estoque") produto = `<input list="listaInsumos" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque">`;
+    if (it.modo === "estoque") produto = `<div class="ac"><input autocomplete="off" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque"><div class="dd" id="dd-prod-${k}"></div></div>`;
+    if (it.modo === "novo") { const par = acharParecido(it.novo_nome || it.nome_lido);
+      if (par) avisos = `<div class="aviso warn">⚠️ Já existe <b>${esc(par.nome)}</b> (${esc(par.unidade)}) no estoque.
+        <button class="chip az" data-acao="usarParecido" data-k="${k}" data-id="${par.id}">usar esse</button></div>` + avisos; }
     if (it.modo === "novo") produto = `<div class="g2"><div><div class="mini">Nome do produto novo</div><input data-campo="novo_nome" data-k="${k}" value="${esc(it.novo_nome)}"></div>
       <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha…</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
     if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
@@ -218,8 +292,42 @@
   }
 
   // ---------- eventos ----------
+  // ---------- sugestões enquanto digita ----------
+  let escolhendo = false;
+  function abrirSugestoes(el) {
+    if (el.id === "fornecedor") { document.getElementById("dd-forn").innerHTML = sugerirFornecedores(el.value); return; }
+    if (el.dataset.campo === "busca") {
+      const k = Number(el.dataset.k);
+      const t = el.value.includes(" · ") ? "" : el.value; // já escolhido: mostra os do fornecedor
+      document.getElementById("dd-prod-" + k).innerHTML = sugerirProdutos(t, k);
+    }
+  }
+  $app.addEventListener("focusin", (e) => abrirSugestoes(e.target));
+  $app.addEventListener("focusout", (e) => {
+    const el = e.target;
+    setTimeout(() => {
+      if (escolhendo) return;
+      const dd = el.id === "fornecedor" ? document.getElementById("dd-forn")
+        : el.dataset.campo === "busca" ? document.getElementById("dd-prod-" + el.dataset.k) : null;
+      if (dd) dd.innerHTML = "";
+    }, 250);
+  });
+  $app.addEventListener("pointerdown", (e) => { if (e.target.closest("[data-escolhe]")) escolhendo = true; });
+  $app.addEventListener("click", (e) => {
+    const op = e.target.closest("[data-escolhe]"); if (!op) return;
+    const tipo = op.dataset.escolhe, k = Number(op.dataset.k);
+    if (tipo === "forn") { cab.fornecedor = op.dataset.v; cab.lido = ""; }
+    if (tipo === "prod") { const ins = insumoPorId(op.dataset.id); if (ins) { itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); } }
+    if (tipo === "novoProd") { itens[k].modo = "novo"; itens[k].novo_nome = nomeProduto(op.dataset.v); }
+    escolhendo = false;
+    render();
+    e.stopPropagation();
+  }, true);
+
   $app.addEventListener("input", (e) => {
     const el = e.target, k = Number(el.dataset.k), campo = el.dataset.campo;
+    if (el.id === "fornecedor") { cab.fornecedor = el.value; abrirSugestoes(el); return; }
+    if (campo === "busca") { itens[k].busca = el.value; itens[k].insumo_id = null; abrirSugestoes(el); return; }
     if (!campo) return;
     if (el.id === "fornecedor") return;
     const it = itens[k];
@@ -238,7 +346,7 @@
       const achado = D.insumos.find((i) => rotuloInsumo(i) === el.value) || D.insumos.find((i) => norm(i.nome) === norm(el.value));
       it.insumo_id = achado ? achado.id : null;
       if (achado) it.busca = rotuloInsumo(achado);
-      render(); return;
+      setTimeout(() => { if (!escolhendo) render(); }, 300); return;
     }
     if (campo === "unidade") { itens[k].unidade = el.value; render(); return; }
     if (campo === "novo_tipo") { itens[k].novo_tipo = el.value; return; }
@@ -268,6 +376,7 @@
     if (a === "tirar") itens[k].remover = true;
     if (a === "add") itens.push({ id: null, nome_lido: "", quantidade: 1, unidade: "un", preco_unitario: 0, modo: "estoque",
       insumo_id: null, despesa_centro: "", novo_nome: "", novo_tipo: "", busca: "", remover: false, convertido: true });
+    if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); } }
     if (a === "usarUnid") { const ins = insumoPorId(itens[k].insumo_id); if (ins) itens[k].unidade = ins.unidade; }
     if (a === "pacote") { const n = Number(el.dataset.n), it = itens[k]; const t = it.quantidade * it.preco_unitario;
       it.quantidade = r4(it.quantidade * n); it.preco_unitario = r4(t / it.quantidade); it.convertido = true; }
