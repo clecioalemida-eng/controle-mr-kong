@@ -8,6 +8,7 @@ import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
 import { useParecidos, AvisoParecidos, EscolherTipo, esquecerInsumos } from "./AvisoParecidos";
 import { buscarCentrosDespesa } from "../lib/centrosCusto";
 import NovoCentro from "./NovoCentro";
+import { buscarEmbalagens, embalagemProvavel, converter, textoEmbalagem } from "../lib/embalagens";
 const UNIDADES = ["un", "g", "kg", "ml", "l"];
 // Para onde vai o item de nota que NÃO é insumo (migração 171).
 //
@@ -1678,11 +1679,25 @@ function Conferencia({ documento, onVoltar }) {
   // --- "não é insumo" (migração 171) ----------------------------------
   const [naoInsumoAberto, setNaoInsumoAberto] = useState(null);  // id do item com os destinos abertos
   const [lembrarNaoInsumo, setLembrarNaoInsumo] = useState(true);
+  // "Como você compra" do cadastro (migração 224): { insumo_id: [{ nome, quantidade }] }
+  const [embalagensIns, setEmbalagensIns] = useState({});
+  const [convertidosEmb, setConvertidosEmb] = useState(() => new Set()); // itens já convertidos nesta abertura
+  useEffect(() => { buscarEmbalagens(true).then((m) => setEmbalagensIns(m || {})); }, []);
+  const converterEmbalagem = async (item, emb) => {
+    const c = converter(item.quantidade, item.preco_unitario, emb);
+    setErro("");
+    const { error } = await supabase.from("itens_documento_compra")
+      .update({ quantidade: c.quantidade, preco_unitario: c.preco }).eq("id", item.id);
+    if (error) { setErro(error.message); return; }
+    setConvertidosEmb((prev) => new Set(prev).add(item.id));
+    setItens((prev) => prev.map((it) => (it.id === item.id ? { ...it, quantidade: c.quantidade, preco_unitario: c.preco } : it)));
+    setConferidos((prev) => { const x = new Set(prev); x.delete(item.id); return x; });
+  };
   const carregar = useCallback(async () => {
     setCarregando(true);
     const [{ data: itensData }, { data: insumosData }, { data: fornecedoresData }, { data: regrasData }, { data: maiorData }, { data: naoInsumoData }] = await Promise.all([
       supabase.from("itens_documento_compra").select("*").eq("documento_id", documento.id).order("criado_em"),
-      supabase.from("insumos").select("id, nome, unidade").order("nome"),
+      supabase.from("insumos").select("id, nome, unidade, custo_medio_atual").order("nome"),
       supabase.from("fornecedores").select("*").order("nome"),
       supabase.from("produto_regras").select("*"),
       supabase.from("documentos_compra").select("valor_total").not("valor_total", "is", null).order("valor_total", { ascending: false }).limit(1),
@@ -2337,6 +2352,43 @@ function Conferencia({ documento, onVoltar }) {
                     </div>
                   </div>
                 )}
+
+                {/* Embalagem do cadastro (migração 224): "1 cx = 144 un" */}
+                {(() => {
+                  const embs = item.insumo_id ? (embalagensIns[item.insumo_id] || []) : [];
+                  if (!embs.length || convertidosEmb.has(item.id) || unidadeDivergente || aplicadas[item.id]) return null;
+                  const prov = embalagemProvavel(embs, item.nome_lido, item.preco_unitario, insumoVinculadoRow?.custo_medio_atual);
+                  const un = insumoVinculadoRow?.unidade || item.unidade;
+                  const opcao = (e) => {
+                    const c = converter(item.quantidade, item.preco_unitario, e);
+                    return (
+                      <button key={e.id} onClick={() => converterEmbalagem(item, e)}
+                        style={{ ...btnSecondary, fontSize: 12, padding: "5px 10px" }}>
+                        Veio em {e.nome}: {c.quantidade.toLocaleString("pt-BR")} {un} a {brl(c.preco)}
+                      </button>
+                    );
+                  };
+                  if (prov) return (
+                    <div style={{ padding: "8px 10px", borderTop: "1px solid #C9D8F2", background: "#EEF4FF", fontSize: 12, color: "#2C4C8F" }}>
+                      📦 {prov.motivo === "nome" ? <>A nota diz <b>{prov.embalagem.nome}</b></> : <>O preço parece ser de uma <b>{prov.embalagem.nome}</b></>}
+                      {" "}({textoEmbalagem(prov.embalagem, un)}). Converter para {un}?
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>{opcao(prov.embalagem)}
+                        {embs.filter((e) => e.id !== prov.embalagem.id).map(opcao)}</div>
+                    </div>
+                  );
+                  // preço já é o da unidade: não oferece converter de novo
+                  const custo = Number(insumoVinculadoRow?.custo_medio_atual) || 0;
+                  if (custo > 0 && Number(item.preco_unitario) <= custo * 1.5) return null;
+                  return (
+                    <div style={{ padding: "0 10px 8px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 11.5, color: "#8A8778" }}>
+                      Veio em embalagem? {embs.map((e) => (
+                        <button key={e.id} onClick={() => converterEmbalagem(item, e)} style={{ ...linkBtn, fontSize: 11.5 }}>
+                          {textoEmbalagem(e, un)}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* Trava de sanidade — bloqueia o confirmar */}
                 {alertaAtivo && (
