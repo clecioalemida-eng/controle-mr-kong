@@ -7,6 +7,7 @@ import {
 import { supabase } from "../lib/supabaseClient";
 import { podeEditar } from "../lib/permissoes";
 import { useParecidos, AvisoParecidos, EscolherTipo, esquecerInsumos } from "./AvisoParecidos";
+import { buscarEmbalagens, esquecerEmbalagens, NOMES_EMBALAGEM, textoEmbalagem } from "../lib/embalagens";
 
 // ---------------------------------------------------------------------
 // Insumos — cadastro central
@@ -98,6 +99,9 @@ export default function Insumos({ permissoes }) {
   const [substituindo, setSubstituindo] = useState(null); // insumo que a lixeira quer excluir
   // insumo que a lixeira não pôde apagar (tem nota/estoque): oferece juntar com outro
   const [juntandoCom, setJuntandoCom] = useState(null);
+  // "Como você compra" (migração 224). null = a tabela ainda não existe
+  const [embalagens, setEmbalagens] = useState(null);
+  const [editandoEmbalagem, setEditandoEmbalagem] = useState(null); // id do insumo
   const [avisoOk, setAvisoOk] = useState("");
   const [trocandoUnidade, setTrocandoUnidade] = useState(null); // { insumo, nova }
   const [calculandoPreco, setCalculandoPreco] = useState(null); // id do insumo
@@ -132,6 +136,7 @@ export default function Insumos({ permissoes }) {
     Object.values(porInsumo).forEach((v) => v.sort());
     setSetores(porInsumo);
     if (se && se.length) setListaSetores(se.map((r) => ({ chave: r.chave, label: r.label })));
+    setEmbalagens(await buscarEmbalagens(true));
     setCarregando(false);
   }, []);
 
@@ -367,6 +372,17 @@ export default function Insumos({ permissoes }) {
                       calcular
                     </button>
                   )}
+                  {editar && embalagens && (
+                    <button onClick={() => setEditandoEmbalagem(editandoEmbalagem === i.id ? null : i.id)}
+                      title="Como você compra: caixa, fardo, pacote…"
+                      style={{ border: "1px solid #E8E2D2", background: (embalagens[i.id] || []).length ? "#EEF4FF" : "#FFFFFF",
+                               color: (embalagens[i.id] || []).length ? "#2C4C8F" : "#8A8778", borderRadius: 6, padding: "3px 7px",
+                               fontSize: 10, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flexShrink: 0, whiteSpace: "nowrap" }}>
+                      {(embalagens[i.id] || []).length
+                        ? (embalagens[i.id] || []).map((e) => `${e.nome} ${Number(e.quantidade).toLocaleString("pt-BR")}`).join(" · ")
+                        : "embalagem"}
+                    </button>
+                  )}
                 </div>
 
                 <div style={{ fontSize: 11, color: "#8A8778", minWidth: 78, textAlign: "right" }}>
@@ -465,6 +481,15 @@ export default function Insumos({ permissoes }) {
                       if (ehBloqueioHistorico(m)) { setSubstituindo(null); carregar(); setJuntandoCom(i); return; }
                       setErro(traduzirBloqueio(m, i.nome));
                     }}
+                  />
+                )}
+
+                {editandoEmbalagem === i.id && (
+                  <EmbalagensDoInsumo
+                    insumo={i}
+                    lista={(embalagens || {})[i.id] || []}
+                    onFechar={() => setEditandoEmbalagem(null)}
+                    onMudou={async () => { esquecerEmbalagens(); setEmbalagens(await buscarEmbalagens(true)); }}
                   />
                 )}
 
@@ -1705,6 +1730,79 @@ const previaTU = { marginTop: 9, fontSize: 12, padding: "9px 10px", borderRadius
 
 function semAcentoIns(t) {
   return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// Como você compra (migração 224)
+//
+// O insumo é contado numa unidade só (o ketchup sachê, em "un"), mas vem
+// em caixa com 144. Aqui se cadastra "1 cx = 144 un"; a conferência de
+// notas e a compra manual oferecem a caixa e convertem sozinhas.
+// ---------------------------------------------------------------------------
+function EmbalagensDoInsumo({ insumo, lista, onFechar, onMudou }) {
+  const [nome, setNome] = useState("cx");
+  const [qtd, setQtd] = useState("");
+  const [gravando, setGravando] = useState(false);
+  const [erroLocal, setErroLocal] = useState("");
+  const numero = (v) => parseFloat(String(v).replace(/\./g, "").replace(",", ".")) || 0;
+
+  const adicionar = async () => {
+    const n = numero(qtd);
+    const nm = nome.trim().toLowerCase();
+    if (!nm) { setErroLocal("Dê um nome à embalagem (cx, fardo, pct…)."); return; }
+    if (n <= 0) { setErroLocal(`Quantos ${insumo.unidade} vêm em 1 ${nm}?`); return; }
+    setGravando(true); setErroLocal("");
+    const { error } = await supabase.from("insumo_embalagens").insert({ insumo_id: insumo.id, nome: nm, quantidade: n });
+    setGravando(false);
+    if (error) {
+      setErroLocal(/23505|duplicate/i.test(`${error.code} ${error.message}`)
+        ? `Já existe "${nm}" neste insumo. Apague a antiga para trocar a quantidade.`
+        : /does not exist|schema cache/i.test(error.message) ? "Falta rodar a migração 224 no Supabase." : error.message);
+      return;
+    }
+    setQtd("");
+    onMudou();
+  };
+  const apagar = async (e) => {
+    const { error } = await supabase.from("insumo_embalagens").delete().eq("id", e.id);
+    if (error) { setErroLocal(error.message); return; }
+    onMudou();
+  };
+
+  return (
+    <div style={{ width: "100%", marginTop: 8, background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 10, padding: "11px 13px", boxSizing: "border-box" }}>
+      <div style={{ fontSize: 13, fontWeight: 700, color: "#22231F" }}>Como você compra "{insumo.nome}"</div>
+      <div style={{ fontSize: 12, color: "#5C5A4E", marginTop: 3, lineHeight: 1.6 }}>
+        Estoque, ficha e contagem continuam em <b>{insumo.unidade}</b>. A embalagem só serve para lançar a compra:
+        você digita como veio na nota e o painel converte para {insumo.unidade}.
+      </div>
+      {lista.map((e) => (
+        <div key={e.id} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8, fontSize: 13 }}>
+          <span style={{ background: "#EEF4FF", color: "#2C4C8F", borderRadius: 999, padding: "4px 11px", fontWeight: 600 }}>
+            {textoEmbalagem(e, insumo.unidade)}
+          </span>
+          <button onClick={() => apagar(e)} style={{ ...linkBtn, fontSize: 11.5, color: "#A32D2D", fontWeight: 400 }}>apagar</button>
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 10, fontSize: 13 }}>
+        <span>1</span>
+        <input list={`emb-${insumo.id}`} value={nome} onChange={(e) => { setNome(e.target.value); setErroLocal(""); }}
+          style={{ ...inputStyle, width: 90, padding: "6px 8px", fontSize: 13 }} />
+        <datalist id={`emb-${insumo.id}`}>{NOMES_EMBALAGEM.map((n) => <option key={n} value={n} />)}</datalist>
+        <span>=</span>
+        <input value={qtd} inputMode="decimal" placeholder="144" onChange={(e) => { setQtd(e.target.value); setErroLocal(""); }}
+          onKeyDown={(e) => e.key === "Enter" && adicionar()}
+          style={{ ...inputStyle, width: 80, padding: "6px 8px", fontSize: 13, textAlign: "right" }} />
+        <span>{insumo.unidade}</span>
+        <button onClick={adicionar} disabled={gravando}
+          style={{ ...btnPrimary, padding: "7px 12px", fontSize: 12, borderRadius: 8, opacity: gravando ? 0.5 : 1 }}>
+          {gravando ? "Gravando…" : lista.length ? "+ outra embalagem" : "Gravar"}
+        </button>
+      </div>
+      {erroLocal && <div style={{ fontSize: 12, color: "#A32D2D", marginTop: 6 }}>{erroLocal}</div>}
+      <button onClick={onFechar} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", fontWeight: 400, marginTop: 8 }}>fechar</button>
+    </div>
+  );
 }
 
 // "violates foreign key": o insumo tem nota, movimentação ou contagem
