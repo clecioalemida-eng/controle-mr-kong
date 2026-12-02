@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="robots" content="noindex">
-<title>Conferir pedido ¬∑ Mr. Kong</title>
+<title>Conferir pedido · Mr. Kong</title>
 <!--
-  pedido.html ‚Äî formul√°rio do pedido aberto pelo rob√¥ do Telegram (30/11/2026)
+  pedido.html — formulário do pedido aberto pelo robô do Telegram (30/11/2026)
 
-  O rob√¥ manda um bot√£o "üìù Abrir pedido para conferir" com um link
-  assinado (?t=...&api=...). Esta p√°gina carrega o pedido pela Edge
+  O robô manda um botão "📝 Abrir pedido para conferir" com um link
+  assinado (?t=...&api=...). Esta página carrega o pedido pela Edge
   Function telegram-financeiro-ts, deixa editar tudo numa tela e confirma.
-  Confirmou: entra no estoque, gera o contas a pagar e o rob√¥ avisa no grupo.
+  Confirmou: entra no estoque, gera o contas a pagar e o robô avisa no grupo.
 
-  P√°gina avulsa, sem login do Painel: quem abre √© quem est√° no grupo.
-  O link s√≥ vale para AQUELE pedido e vence em 7 dias.
+  Página avulsa, sem login do Painel: quem abre é quem está no grupo.
+  O link só vale para AQUELE pedido e vence em 7 dias.
 -->
 <style>
   * { box-sizing: border-box; }
@@ -68,10 +68,10 @@
 </style>
 </head>
 <body>
-<div class="wrap" id="app"><div class="centro">Carregando o pedido‚Ä¶</div></div>
+<div class="wrap" id="app"><div class="centro">Carregando o pedido…</div></div>
 <div class="rodape" id="rodape" style="display:none"><div class="in">
   <div id="erroRodape"></div>
-  <button class="btn" id="btnConfirmar">Confirmar e lan√ßar</button>
+  <button class="btn" id="btnConfirmar">Confirmar e lançar</button>
 </div></div>
 
 <script>
@@ -85,7 +85,7 @@
   const $btn = document.getElementById("btnConfirmar");
 
   let D = null;          // o que veio do servidor
-  let itens = [];        // o que est√° sendo editado
+  let itens = [];        // o que está sendo editado
   let pag = { forma: "", pago_em: "", vencimentos: [] };
   let cab = { fornecedor: "", data: "" };
 
@@ -96,25 +96,25 @@
   const num = (v) => { let s = String(v ?? "").trim().replace(/[^\d,.\-]/g, ""); if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); const n = parseFloat(s); return isFinite(n) ? n : 0; };
   const fmt = (n, c = 2) => (Number(n) || 0).toLocaleString("pt-BR", { maximumFractionDigits: c });
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[ÃÄ-ÕØ]/g, "").replace(/\s+/g, " ").trim();
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
   const somaDias = (iso, d) => { const x = new Date(iso + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
   const proxSegunda = (iso) => { const x = new Date(iso + "T12:00:00Z"); let s = (1 - x.getUTCDay() + 7) % 7; if (!s) s = 7; return somaDias(iso, s); };
   const nomeProduto = (t) => { t = String(t || "").trim().replace(/\s+/g, " "); return t ? t[0].toUpperCase() + t.slice(1).toLowerCase() : ""; };
   const UNIDADES = ["un", "g", "kg", "ml", "l"];
-  // mesmo padr√£o do Painel: "50X1", "20X100U", "CX 700 UND", "100 UND"
+  // mesmo padrão do Painel: "50X1", "20X100U", "CX 700 UND", "100 UND"
   function detectarEmbalagem(nome) {
     const s = String(nome || "").toUpperCase();
     // "50X1" = pacote com 50
     let m = s.match(/\b(\d{1,4})\s*[X\u00D7]\s*1\b/);
     if (m && Number(m[1]) > 1) return Number(m[1]);
-    // "20X100U" = 20 pacotes de 100 (sem o U pode ser medida: "60X40" √© etiqueta 60x40mm)
+    // "20X100U" = 20 pacotes de 100 (sem o U pode ser medida: "60X40" é etiqueta 60x40mm)
     m = s.match(/\b(\d{1,4})\s*[X\u00D7]\s*(\d{1,5})\s*(UND|UN|U)\b/);
     if (m && Number(m[2]) > 1) return Number(m[2]);
     m = s.match(/\b(\d{2,5})\s*(UND|UN|U)\b/);
     if (m) return Number(m[1]);
     return null;
   }
-  // Embalagem de compra do cadastro (migra√ß√£o 224): "1 cx = 144 un".
+  // Embalagem de compra do cadastro (migração 224): "1 cx = 144 un".
   // Mesma regra do painel (src/lib/embalagens.js).
   const NA_NOTA = {
     cx: /\b(CX|CXA|CAIXA)\b/, fardo: /\b(FD|FDO|FARDO)\b/, pct: /\b(PCT|PCTE|PAC|PACOTE)\b/,
@@ -129,7 +129,7 @@
   function embalagemProvavel(embs, nomeLido, preco, custo) {
     if (!embs || !embs.length) return null;
     const c = Number(custo) || 0, p = Number(preco) || 0;
-    if (c > 0 && p > 0 && p <= c * 2.5) return null; // pre√ßo j√° √© o da unidade
+    if (c > 0 && p > 0 && p <= c * 2.5) return null; // preço já é o da unidade
     const citada = embs.find((e) => notaFala(nomeLido, e.nome));
     if (citada) return { e: citada, motivo: "nome" };
     if (c > 0 && p > c * 3) {
@@ -138,7 +138,7 @@
     }
     return null;
   }
-  // "Calda de chocolate" e "calda chocolate" s√£o o mesmo produto (igual ao rob√¥)
+  // "Calda de chocolate" e "calda chocolate" são o mesmo produto (igual ao robô)
   const LIGACAO = new Set(["de", "da", "do", "das", "dos", "com", "e", "para", "p", "c"]);
   const chaveNome = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ")
     .filter((w) => w && !LIGACAO.has(w)).map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w)).join(" ");
@@ -154,7 +154,7 @@
   }
   const FORN_VAZIAS = new Set(["ltda", "me", "epp", "eireli", "sa", "s", "a", "cia", "de", "da", "do", "das", "dos", "e"]);
   const chaveForn = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w && !FORN_VAZIAS.has(w)).join(" ");
-  // cada palavra digitada tem que ser come√ßo de alguma palavra do nome
+  // cada palavra digitada tem que ser começo de alguma palavra do nome
   function bate(nome, busca) {
     const q = norm(busca).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w && !LIGACAO.has(w));
     if (!q.length) return true;
@@ -171,10 +171,10 @@
   function sugerirFornecedores(texto) {
     const lista = D.fornecedores.filter((f) => bate(f.nome, texto))
       .sort((a, b) => (b.ultima || "").localeCompare(a.ultima || "") || a.nome.localeCompare(b.nome)).slice(0, 7);
-    let h = lista.map((f) => `<div class="op" data-escolhe="forn" data-v="${esc(f.nome)}"><span>${destacar(f.nome, texto)}</span><small>${f.ultima ? "√∫ltima " + dataCurta(f.ultima) : ""}</small></div>`).join("");
+    let h = lista.map((f) => `<div class="op" data-escolhe="forn" data-v="${esc(f.nome)}"><span>${destacar(f.nome, texto)}</span><small>${f.ultima ? "última " + dataCurta(f.ultima) : ""}</small></div>`).join("");
     const t = texto.trim();
     if (t && !D.fornecedores.some((f) => norm(f.nome) === norm(t)))
-      h += `<div class="op nv" data-escolhe="forn" data-v="${esc(t)}">‚ûï Usar "${esc(t)}" como fornecedor novo</div>`;
+      h += `<div class="op nv" data-escolhe="forn" data-v="${esc(t)}">➕ Usar "${esc(t)}" como fornecedor novo</div>`;
     return h;
   }
   function sugerirProdutos(texto, k) {
@@ -184,35 +184,35 @@
     const ordem = (a, b) => (norm(a.nome).startsWith(norm(texto)) ? 0 : 1) - (norm(b.nome).startsWith(norm(texto)) ? 0 : 1) || a.nome.localeCompare(b.nome);
     const grupoA = achados.filter(doForn).sort(ordem).slice(0, 6);
     const grupoB = texto.trim() ? achados.filter((i) => !doForn(i)).sort(ordem).slice(0, 6) : [];
-    const op = (i) => `<div class="op" data-escolhe="prod" data-k="${k}" data-id="${i.id}"><span>${destacar(i.nome, texto)} ¬∑ ${esc(i.unidade)}</span><small>${i.preco_ref ? brl(i.preco_ref) : ""}</small></div>`;
+    const op = (i) => `<div class="op" data-escolhe="prod" data-k="${k}" data-id="${i.id}"><span>${destacar(i.nome, texto)} · ${esc(i.unidade)}</span><small>${i.preco_ref ? brl(i.preco_ref) : ""}</small></div>`;
     let h = "";
     if (grupoA.length) h += `<div class="ddh">Comprados de ${esc(cab.fornecedor)}</div>` + grupoA.map(op).join("");
     if (grupoB.length) h += (grupoA.length ? `<div class="ddh">Outros do estoque</div>` : "") + grupoB.map(op).join("");
-    if (texto.trim()) h += `<div class="op nv" data-escolhe="novoProd" data-k="${k}" data-v="${esc(texto.trim())}">‚ûï Cadastrar "${esc(texto.trim())}" como produto novo</div>`;
+    if (texto.trim()) h += `<div class="op nv" data-escolhe="novoProd" data-k="${k}" data-v="${esc(texto.trim())}">➕ Cadastrar "${esc(texto.trim())}" como produto novo</div>`;
     return h;
   }
   const insumoPorId = (id) => D.insumos.find((i) => i.id === id);
-  const rotuloInsumo = (i) => `${i.nome} ¬∑ ${i.unidade}`;
+  const rotuloInsumo = (i) => `${i.nome} · ${i.unidade}`;
 
   async function chamar(corpo) {
     const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: TOKEN, ...corpo }) });
-    const j = await r.json().catch(() => ({ erro: "Resposta inv√°lida do servidor." }));
+    const j = await r.json().catch(() => ({ erro: "Resposta inválida do servidor." }));
     if (!r.ok || j.erro) throw new Error(j.erro || `Erro ${r.status}`);
     return j;
   }
 
   // ---------- carregar ----------
   async function carregar() {
-    if (!TOKEN || !API) { $app.innerHTML = `<div class="centro">Link incompleto. Abra pelo bot√£o do rob√¥ no Telegram.</div>`; return; }
+    if (!TOKEN || !API) { $app.innerHTML = `<div class="centro">Link incompleto. Abra pelo botão do robô no Telegram.</div>`; return; }
     try { D = await chamar({ acao: "carregar" }); }
     catch (e) { $app.innerHTML = `<div class="centro">${esc(e.message)}</div>`; return; }
     if (D.doc.status !== "aguardando_confirmacao") {
-      $app.innerHTML = `<div class="centro">‚úÖ Este pedido j√° foi confirmado.<br><br>Pode fechar esta janela.</div>`; return;
+      $app.innerHTML = `<div class="centro">✅ Este pedido já foi confirmado.<br><br>Pode fechar esta janela.</div>`; return;
     }
     cab = { fornecedor: D.doc.fornecedor || "", data: D.doc.data_documento || D.hoje, lido: "" };
     if (D.fornecedor_sugerido) { cab.fornecedor = D.fornecedor_sugerido.nome; cab.lido = D.fornecedor_sugerido.lido; }
-    // item sem produto: se j√° existe um parecido no estoque, j√° vem marcado
+    // item sem produto: se já existe um parecido no estoque, já vem marcado
     D.itens.forEach((it) => {
       if (!it.insumo_id && !it.despesa_centro) { const p = acharParecido(it.nome_lido); if (p) it.insumo_id = p.id; }
     });
@@ -247,21 +247,21 @@
     h += `<div class="total"><span>Total</span><span>${brl(total)}</span></div>`;
     h += cardPagamento(total);
     $app.innerHTML = h;
-    $btn.textContent = `Confirmar e lan√ßar ¬∑ ${brl(total)}`;
+    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
   }
 
   function cardItem(it, k) {
     const ins = it.modo === "estoque" && it.insumo_id ? insumoPorId(it.insumo_id) : null;
     const pack = !it.convertido ? detectarEmbalagem(it.nome_lido) : null;
     let avisos = "";
-    if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">‚ùì Escolha um produto da lista, cadastre um novo ou marque "n√£o √© insumo".</div>`;
-    if (ins && ins.unidade !== it.unidade) avisos += `<div class="aviso bad">‚ö†Ô∏è ${esc(ins.nome)} √© contado em <b>${esc(ins.unidade)}</b> e aqui est√° em <b>${esc(it.unidade)}</b>.
+    if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">❓ Escolha um produto da lista, cadastre um novo ou marque "não é insumo".</div>`;
+    if (ins && ins.unidade !== it.unidade) avisos += `<div class="aviso bad">⚠️ ${esc(ins.nome)} é contado em <b>${esc(ins.unidade)}</b> e aqui está em <b>${esc(it.unidade)}</b>.
       <button class="chip az" data-acao="usarUnid" data-k="${k}">usar ${esc(ins.unidade)}</button></div>`;
     if (ins && ins.preco_ref && it.preco_unitario > ins.preco_ref * 1.01) {
       const pct = (it.preco_unitario / ins.preco_ref - 1) * 100;
-      avisos += `<div class="aviso ${pct > 100 ? "bad" : "warn"}">üìà ${brl(it.preco_unitario)} por ${esc(it.unidade)} ¬∑ antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)${pct > 100 ? " ‚Äî confira se n√£o √© caixa/pacote" : ""}</div>`;
+      avisos += `<div class="aviso ${pct > 100 ? "bad" : "warn"}">📈 ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)${pct > 100 ? " — confira se não é caixa/pacote" : ""}</div>`;
     }
-    // embalagem cadastrada no insumo (cx = 144 un): tem prefer√™ncia sobre o palpite pelo nome
+    // embalagem cadastrada no insumo (cx = 144 un): tem preferência sobre o palpite pelo nome
     const embs = ins && Array.isArray(ins.embalagens) ? ins.embalagens : [];
     const botaoEmb = (e) => `<button class="chip az" data-acao="emb" data-k="${k}" data-n="${e.quantidade}">veio em ${esc(e.nome)}: ${fmt(it.quantidade * e.quantidade, 3)} ${esc(ins.unidade)} a ${brl(r4(it.preco_unitario / e.quantidade))}</button>`;
     let temEmb = false;
@@ -269,36 +269,36 @@
       const prov = embalagemProvavel(embs, it.nome_lido, it.preco_unitario, ins.preco_ref);
       if (prov) {
         temEmb = true;
-        avisos += `<div class="aviso warn">üì¶ ${prov.motivo === "nome" ? `A nota diz <b>${esc(prov.e.nome)}</b>` : `O pre√ßo parece ser de uma <b>${esc(prov.e.nome)}</b>`} (1 ${esc(prov.e.nome)} = ${fmt(prov.e.quantidade, 3)} ${esc(ins.unidade)}).
+        avisos += `<div class="aviso warn">📦 ${prov.motivo === "nome" ? `A nota diz <b>${esc(prov.e.nome)}</b>` : `O preço parece ser de uma <b>${esc(prov.e.nome)}</b>`} (1 ${esc(prov.e.nome)} = ${fmt(prov.e.quantidade, 3)} ${esc(ins.unidade)}).
           ${[prov.e, ...embs.filter((e) => e !== prov.e)].map(botaoEmb).join(" ")}</div>`;
       } else if (!(ins.preco_ref && it.preco_unitario <= ins.preco_ref * 1.5)) {
-        avisos += `<div class="aviso">üì¶ Veio em embalagem? ${embs.map(botaoEmb).join(" ")}</div>`;
+        avisos += `<div class="aviso">📦 Veio em embalagem? ${embs.map(botaoEmb).join(" ")}</div>`;
       }
     }
-    if (pack && !temEmb && it.unidade === "un") avisos += `<div class="aviso warn">üì¶ Parece pacote com <b>${pack}</b>.
+    if (pack && !temEmb && it.unidade === "un") avisos += `<div class="aviso warn">📦 Parece pacote com <b>${pack}</b>.
       <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
 
     let produto = "";
     if (it.modo === "estoque") produto = `<div class="ac"><input autocomplete="off" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque"><div class="dd" id="dd-prod-${k}"></div></div>`;
     if (it.modo === "novo") { const par = acharParecido(it.novo_nome || it.nome_lido);
-      if (par) avisos = `<div class="aviso warn">‚ö†Ô∏è J√° existe <b>${esc(par.nome)}</b> (${esc(par.unidade)}) no estoque.
+      if (par) avisos = `<div class="aviso warn">⚠️ Já existe <b>${esc(par.nome)}</b> (${esc(par.unidade)}) no estoque.
         <button class="chip az" data-acao="usarParecido" data-k="${k}" data-id="${par.id}">usar esse</button></div>` + avisos; }
     if (it.modo === "novo") produto = `<div class="g2"><div><div class="mini">Nome do produto novo</div><input data-campo="novo_nome" data-k="${k}" value="${esc(it.novo_nome)}"></div>
-      <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha‚Ä¶</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
-    if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha‚Ä¶</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
+      <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha…</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
+    if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
 
     return `<div class="card">
-      <div class="lido"><span>${k + 1}. <b>${esc(it.nome_lido || "item novo")}</b></span><button class="x" data-acao="tirar" data-k="${k}" title="Tirar item">üóë</button></div>
+      <div class="lido"><span>${k + 1}. <b>${esc(it.nome_lido || "item novo")}</b></span><button class="x" data-acao="tirar" data-k="${k}" title="Tirar item">🗑</button></div>
       ${produto}
       <div class="chips">
         <span class="chip ${it.modo === "estoque" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="estoque">Produto do estoque</span>
-        <span class="chip ${it.modo === "novo" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="novo">‚ûï Cadastrar novo</span>
-        <span class="chip ${it.modo === "nao" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="nao">üè∑Ô∏è N√£o √© insumo</span>
+        <span class="chip ${it.modo === "novo" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="novo">➕ Cadastrar novo</span>
+        <span class="chip ${it.modo === "nao" ? "on" : ""}" data-acao="modo" data-k="${k}" data-v="nao">🏷️ Não é insumo</span>
       </div>
       <div class="g4" style="margin-top:9px">
         <div><div class="mini">Quantidade</div><input inputmode="decimal" data-campo="quantidade" data-k="${k}" value="${fmt(it.quantidade, 3)}"></div>
         <div><div class="mini">Unid.</div><select data-campo="unidade" data-k="${k}">${UNIDADES.concat(UNIDADES.includes(it.unidade) ? [] : [it.unidade]).map((u) => `<option ${u === it.unidade ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></div>
-        <div><div class="mini">Pre√ßo unit.</div><input inputmode="decimal" data-campo="preco_unitario" data-k="${k}" value="${fmt(it.preco_unitario, 4)}"></div>
+        <div><div class="mini">Preço unit.</div><input inputmode="decimal" data-campo="preco_unitario" data-k="${k}" value="${fmt(it.preco_unitario, 4)}"></div>
         <div><div class="mini">Total</div><input inputmode="decimal" data-campo="total" data-k="${k}" value="${fmt(r2(it.quantidade * it.preco_unitario))}"></div>
       </div>
       ${avisos}
@@ -317,10 +317,10 @@
       const parc = r2(total / n);
       h += `<div style="margin-top:10px" class="mini">Vencimentos (${n} parcela${n > 1 ? "s" : ""} de ~${brl(parc)})</div>`;
       pag.vencimentos.forEach((v, i) => {
-        h += `<div class="venc"><input type="date" data-campo="venc" data-i="${i}" value="${esc(v)}"><button class="x" data-acao="tiraVenc" data-i="${i}">‚úï</button></div>`;
+        h += `<div class="venc"><input type="date" data-campo="venc" data-i="${i}" value="${esc(v)}"><button class="x" data-acao="tiraVenc" data-i="${i}">✕</button></div>`;
       });
       h += `<div class="chips">
-        <span class="chip" data-acao="prazo" data-v="segunda">Pr√≥xima segunda</span>
+        <span class="chip" data-acao="prazo" data-v="segunda">Próxima segunda</span>
         <span class="chip" data-acao="prazo" data-v="28">28 dias</span>
         <span class="chip" data-acao="prazo" data-v="15,30">15 e 30</span>
         <span class="chip" data-acao="prazo" data-v="30,60,90">30/60/90</span>
@@ -330,13 +330,13 @@
   }
 
   // ---------- eventos ----------
-  // ---------- sugest√µes enquanto digita ----------
+  // ---------- sugestões enquanto digita ----------
   let escolhendo = false;
   function abrirSugestoes(el) {
     if (el.id === "fornecedor") { document.getElementById("dd-forn").innerHTML = sugerirFornecedores(el.value); return; }
     if (el.dataset.campo === "busca") {
       const k = Number(el.dataset.k);
-      const t = el.value.includes(" ¬∑ ") ? "" : el.value; // j√° escolhido: mostra os do fornecedor
+      const t = el.value.includes(" · ") ? "" : el.value; // já escolhido: mostra os do fornecedor
       document.getElementById("dd-prod-" + k).innerHTML = sugerirProdutos(t, k);
     }
   }
@@ -405,7 +405,7 @@
   }
   function atualizaRodape() {
     const total = r2(itens.filter((i) => !i.remover).reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
-    $btn.textContent = `Confirmar e lan√ßar ¬∑ ${brl(total)}`;
+    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
   }
   $app.addEventListener("click", (e) => {
     const el = e.target.closest("[data-acao]"); if (!el) return;
@@ -438,19 +438,19 @@
   function validar() {
     const vivos = itens.filter((i) => !i.remover);
     if (!cab.fornecedor.trim()) return "Falta o fornecedor.";
-    if (!vivos.length) return "O pedido est√° sem itens.";
+    if (!vivos.length) return "O pedido está sem itens.";
     for (const [k, it] of itens.entries()) {
       if (it.remover) continue;
       const n = `Item ${k + 1}`;
       if (it.modo === "estoque") {
         const ins = insumoPorId(it.insumo_id);
-        if (!ins) return `${n}: escolha um produto da lista (ou cadastre novo / n√£o √© insumo).`;
+        if (!ins) return `${n}: escolha um produto da lista (ou cadastre novo / não é insumo).`;
         if (ins.unidade !== it.unidade) return `${n}: a unidade tem que ser ${ins.unidade}, igual ao cadastro.`;
       }
-      if (it.modo === "novo" && (!it.novo_nome.trim() || !it.novo_tipo)) return `${n}: d√™ nome e tipo ao produto novo.`;
+      if (it.modo === "novo" && (!it.novo_nome.trim() || !it.novo_tipo)) return `${n}: dê nome e tipo ao produto novo.`;
       if (it.modo === "nao" && !it.despesa_centro) return `${n}: escolha o centro de custo.`;
       if (!(it.quantidade > 0)) return `${n}: quantidade tem que ser maior que zero.`;
-      if (it.modo !== "nao" && !(it.preco_unitario > 0)) return `${n}: falta o pre√ßo.`;
+      if (it.modo !== "nao" && !(it.preco_unitario > 0)) return `${n}: falta o preço.`;
     }
     if (pag.forma === "boleto" && !pag.vencimentos.filter(Boolean).length) return "A prazo: informe pelo menos um vencimento.";
     if (pag.forma !== "boleto" && !pag.pago_em) return "Informe o dia do pagamento.";
@@ -461,7 +461,7 @@
     const erro = validar();
     $erroRodape.innerHTML = erro ? `<div class="erro">${esc(erro)}</div>` : "";
     if (erro) return;
-    $btn.disabled = true; $btn.textContent = "Lan√ßando‚Ä¶";
+    $btn.disabled = true; $btn.textContent = "Lançando…";
     try {
       const r = await chamar({
         acao: "confirmar", fornecedor: cab.fornecedor, data: cab.data,
@@ -478,10 +478,10 @@
       const res = r.resultado || {};
       $rodape.style.display = "none";
       $app.innerHTML = `<div class="centro" style="color:#22231F">
-        <div style="font-size:44px">‚úÖ</div><h1>Lan√ßado</h1>
-        <div class="sub">${esc(res.fornecedor || cab.fornecedor)} ¬∑ ${brl(res.valor_total)}<br>
-        ${res.entradas_estoque || 0} entrada(s) no estoque ¬∑ ${(res.contas || []).length} conta(s) a pagar</div>
-        <div class="sub">O rob√¥ j√° avisou no grupo. Pode fechar esta janela.</div></div>`;
+        <div style="font-size:44px">✅</div><h1>Lançado</h1>
+        <div class="sub">${esc(res.fornecedor || cab.fornecedor)} · ${brl(res.valor_total)}<br>
+        ${res.entradas_estoque || 0} entrada(s) no estoque · ${(res.contas || []).length} conta(s) a pagar</div>
+        <div class="sub">O robô já avisou no grupo. Pode fechar esta janela.</div></div>`;
     } catch (e) {
       $erroRodape.innerHTML = `<div class="erro">${esc(e.message)}</div>`;
       $btn.disabled = false; atualizaRodape();
