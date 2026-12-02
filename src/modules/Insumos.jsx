@@ -96,6 +96,9 @@ export default function Insumos({ permissoes }) {
   const [listaSetores, setListaSetores] = useState(SETORES_PADRAO);
   const [editandoSetor, setEditandoSetor] = useState(null);
   const [substituindo, setSubstituindo] = useState(null); // insumo que a lixeira quer excluir
+  // insumo que a lixeira não pôde apagar (tem nota/estoque): oferece juntar com outro
+  const [juntandoCom, setJuntandoCom] = useState(null);
+  const [avisoOk, setAvisoOk] = useState("");
   const [trocandoUnidade, setTrocandoUnidade] = useState(null); // { insumo, nova }
   const [calculandoPreco, setCalculandoPreco] = useState(null); // id do insumo
   // Insumo composto: o que ENTRA na cozinha e o que SAI dela sao coisas
@@ -194,7 +197,11 @@ export default function Insumos({ permissoes }) {
     setErro("");
     if (usos[insumo.id]) { setSubstituindo(insumo); return; }
     const { error } = await supabase.from("insumos").delete().eq("id", insumo.id);
-    if (error) { setErro(traduzirBloqueio(error.message, insumo.nome)); return; }
+    if (error) {
+      // Tem histórico: em vez de só avisar, oferece juntar com o insumo certo
+      if (ehBloqueioHistorico(error.message)) { setJuntandoCom(insumo); return; }
+      setErro(traduzirBloqueio(error.message, insumo.nome)); return;
+    }
     setInsumos((atual) => atual.filter((i) => i.id !== insumo.id));
   };
 
@@ -265,6 +272,12 @@ export default function Insumos({ permissoes }) {
         <div style={{ ...avisoStyle, marginBottom: 12 }}>
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
           <div style={{ fontSize: 13 }}>{erro}</div>
+        </div>
+      )}
+      {avisoOk && (
+        <div style={{ ...avisoStyle, marginBottom: 12, background: "#EAF3DE", borderColor: "#C4DBA6", color: "#27500A" }}>
+          <Check size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div style={{ fontSize: 13 }}>{avisoOk}</div>
         </div>
       )}
 
@@ -447,7 +460,27 @@ export default function Insumos({ permissoes }) {
                       if (apagou) setInsumos((atual) => atual.filter((x) => x.id !== i.id));
                       carregar();
                     }}
-                    onErro={(m) => setErro(traduzirBloqueio(m, i.nome))}
+                    onErro={(m) => {
+                      // trocou nas fichas mas não pôde apagar: oferece juntar
+                      if (ehBloqueioHistorico(m)) { setSubstituindo(null); carregar(); setJuntandoCom(i); return; }
+                      setErro(traduzirBloqueio(m, i.nome));
+                    }}
+                  />
+                )}
+
+                {juntandoCom?.id === i.id && (
+                  <JuntarComOutro
+                    insumo={i}
+                    insumos={insumos}
+                    fichas={usos[i.id] || 0}
+                    onFechar={() => setJuntandoCom(null)}
+                    onPronto={(destino) => {
+                      setJuntandoCom(null);
+                      setInsumos((atual) => atual.filter((x) => x.id !== i.id));
+                      setErro("");
+                      setAvisoOk(`"${i.nome}" foi juntado em "${destino.nome}". O nome antigo virou apelido: a próxima nota com ele já cai no lugar certo.`);
+                      carregar();
+                    }}
                   />
                 )}
 
@@ -567,6 +600,7 @@ function Limpeza({ aoMudar }) {
   const [filtro, setFiltro] = useState("espelho");
   const [marcados, setMarcados] = useState(() => new Set());
   const [destino, setDestino] = useState({});
+  const [confirmando, setConfirmando] = useState(null); // id da linha com a confirmação aberta
   const [ocupado, setOcupado] = useState(null);
   const [resultado, setResultado] = useState(null);
 
@@ -613,11 +647,13 @@ function Limpeza({ aoMudar }) {
   const juntar = async (linha) => {
     const alvo = destino[linha.id];
     if (!alvo) { setErro(`Escolha com qual insumo juntar "${linha.nome}".`); return; }
-    setOcupado(linha.id); setErro(""); setMsg(""); setResultado(null);
-    const { data, error } = await supabase.rpc("juntar_insumos", { p_origem: linha.id, p_destino: alvo });
+    setOcupado(linha.id); setErro(""); setMsg(""); setResultado(null); setConfirmando(null);
+    const nomeAlvo = linhas.find((o) => o.id === alvo)?.nome || "o outro";
+    const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: linha.id, p_destino: alvo });
     setOcupado(null);
     if (error) { setErro(error.message); return; }
-    setMsg(data || "Insumos juntados.");
+    esquecerInsumos();
+    setMsg(`"${linha.nome}" foi juntado em "${nomeAlvo}". O nome antigo virou apelido.`);
     setDestino((d) => ({ ...d, [linha.id]: "" }));
     await carregar();
     aoMudar?.();
@@ -759,7 +795,7 @@ function Limpeza({ aoMudar }) {
                       <option key={o.id} value={o.id}>{o.nome} ({o.unidade})</option>
                     ))}
                   </select>
-                  <button onClick={() => juntar(l)} disabled={!destino[l.id] || ocupado === l.id}
+                  <button onClick={() => setConfirmando(confirmando === l.id ? null : l.id)} disabled={!destino[l.id] || ocupado === l.id}
                     style={{ ...btnPrimary, padding: "7px 12px", fontSize: 12, borderRadius: 8 }}>
                     {ocupado === l.id ? "..." : "Juntar"}
                   </button>
@@ -769,6 +805,39 @@ function Limpeza({ aoMudar }) {
                     {l.revenda ? "não é revenda" : "é revenda"}
                   </button>
                 </div>
+                {confirmando === l.id && destino[l.id] && (() => {
+                  const alvo = linhas.find((o) => o.id === destino[l.id]);
+                  if (!alvo) return null;
+                  const outraUn = alvo.unidade !== l.unidade;
+                  const leva = [];
+                  if (l.fichas > 0) leva.push(`${l.fichas} ficha(s)`);
+                  if (l.itens_de_nota > 0) leva.push(`${l.itens_de_nota} item(ns) de nota`);
+                  if (l.movimentos_estoque > 0) leva.push(`${l.movimentos_estoque} movimentação(ões) de estoque`);
+                  return (
+                    <div style={{ width: "100%", marginTop: 6, background: outraUn ? "#FBF3D9" : "#FDF6EC", border: "1px solid #E8D48A",
+                                  borderRadius: 10, padding: "10px 12px", color: "#5C4A0E", fontSize: 12, lineHeight: 1.7 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>Juntar "{l.nome}" em "{alvo.nome}"?</div>
+                      {outraUn && (
+                        <div style={{ marginBottom: 4 }}>
+                          <b>Atenção: unidades diferentes</b> ({l.unidade} e {alvo.unidade}). As quantidades vão se misturar.
+                          Só junte se tiver certeza; o melhor é trocar a unidade de um deles no Cadastro antes.
+                        </div>
+                      )}
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {leva.length > 0 && <li>{leva.join(", ")} passam para "{alvo.nome}"</li>}
+                        <li>"{l.nome}" deixa de existir e vira apelido de "{alvo.nome}"</li>
+                        <li><b>Não tem botão de desfazer</b></li>
+                      </ul>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                        <button onClick={() => juntar(l)} disabled={ocupado === l.id}
+                          style={{ ...btnPrimary, padding: "7px 12px", fontSize: 12, borderRadius: 8 }}>
+                          {ocupado === l.id ? "Juntando…" : "Sim, é o mesmo produto: juntar"}
+                        </button>
+                        <button onClick={() => setConfirmando(null)} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", fontWeight: 400 }}>cancelar</button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
@@ -1636,6 +1705,130 @@ const previaTU = { marginTop: 9, fontSize: 12, padding: "9px 10px", borderRadius
 
 function semAcentoIns(t) {
   return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+// "violates foreign key": o insumo tem nota, movimentação ou contagem
+function ehBloqueioHistorico(mensagem) {
+  return /foreign key|violates|23503/i.test(mensagem || "");
+}
+
+// ---------------------------------------------------------------------------
+// Juntar com outro — a lixeira de um insumo que tem histórico
+//
+// Insumo com nota ou estoque não pode ser apagado (o histórico fica). Quando
+// ele é só o mesmo produto com nome errado ("CATCHUP SACHE" e "Ketchup
+// sachê"), o certo é juntar: notas, estoque e fichas vão para o certo e o
+// nome errado vira apelido (juntar_e_lembrar, migração 195).
+// ---------------------------------------------------------------------------
+function JuntarComOutro({ insumo, insumos, fichas, onFechar, onPronto }) {
+  const [hist, setHist] = useState(null); // { notas, movimentos }
+  const [busca, setBusca] = useState("");
+  const [destino, setDestino] = useState(null);
+  const [trabalhando, setTrabalhando] = useState(false);
+  const [erroLocal, setErroLocal] = useState("");
+  const sugeridos = useParecidos(insumo.nome, { excluir: insumo.id, limite: 5 });
+
+  useEffect(() => {
+    (async () => {
+      const [rN, rM] = await Promise.all([
+        supabase.from("itens_documento_compra").select("id", { count: "exact", head: true }).eq("insumo_id", insumo.id),
+        supabase.from("movimentacoes_estoque").select("id", { count: "exact", head: true }).eq("insumo_id", insumo.id),
+      ]);
+      setHist({ notas: rN.count || 0, movimentos: rM.count || 0 });
+    })();
+  }, [insumo.id]);
+
+  const candidatos = useMemo(() => {
+    const termos = semAcentoIns(busca).split(/\s+/).filter(Boolean);
+    if (!termos.length) return [];
+    return insumos
+      .filter((i) => i.id !== insumo.id)
+      .filter((i) => termos.every((t) => semAcentoIns(i.nome).includes(t)))
+      .slice(0, 12);
+  }, [insumos, busca, insumo.id]);
+
+  // os sugeridos vêm do cache de parecidos; a unidade de agora vem da lista
+  const porId = useMemo(() => Object.fromEntries(insumos.map((i) => [i.id, i])), [insumos]);
+  const sugestoes = sugeridos.map((s) => porId[s.id] || s).filter((s) => s && s.id !== insumo.id);
+
+  const juntar = async () => {
+    setTrabalhando(true); setErroLocal("");
+    const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: insumo.id, p_destino: destino.id });
+    setTrabalhando(false);
+    if (error) { setErroLocal(error.message); return; }
+    esquecerInsumos();
+    onPronto(destino);
+  };
+
+  const pedacos = [];
+  if (hist?.notas) pedacos.push(`${hist.notas} ${hist.notas === 1 ? "item de nota" : "itens de nota"}`);
+  if (hist?.movimentos) pedacos.push(`${hist.movimentos} ${hist.movimentos === 1 ? "movimentação de estoque" : "movimentações de estoque"}`);
+  if (fichas) pedacos.push(`${fichas} ${fichas === 1 ? "ficha" : "fichas"}`);
+
+  const chipIns = (i) => {
+    const ativo = destino?.id === i.id;
+    const outraUn = i.unidade !== insumo.unidade;
+    return (
+      <button key={i.id} onClick={() => setDestino(i)}
+        style={{ border: ativo ? "1px solid #22231F" : "1px solid #E8E2D2", background: ativo ? "#22231F" : "#FFFFFF",
+                 color: ativo ? "#F3EFE3" : "#22231F", borderRadius: 999, padding: "5px 11px", fontSize: 12,
+                 cursor: "pointer", fontFamily: "inherit" }}>
+        {i.nome} · {i.unidade}{outraUn && <span style={{ color: ativo ? "#FAC775" : "#854F0B" }}> (outra unidade)</span>}
+      </button>
+    );
+  };
+
+  const outraUnidade = destino && destino.unidade !== insumo.unidade;
+
+  return (
+    <div style={{ width: "100%", marginTop: 8, background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 10, padding: "11px 13px", boxSizing: "border-box" }}>
+      <div style={{ fontSize: 13, fontWeight: 700, color: "#22231F" }}>
+        "{insumo.nome}" já tem histórico{pedacos.length ? `: ${pedacos.join(", ")}` : ""}
+      </div>
+      <div style={{ fontSize: 12, color: "#5C5A4E", marginTop: 3, lineHeight: 1.6 }}>
+        Não dá para excluir sem perder esse histórico. Se ele é outro insumo com nome errado, junte com o certo:
+      </div>
+
+      {sugestoes.length > 0 && (
+        <>
+          <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: 10 }}>Parecidos</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>{sugestoes.map(chipIns)}</div>
+        </>
+      )}
+      <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Ou procure outro insumo…"
+        style={{ ...inputStyle, width: "100%", boxSizing: "border-box", marginTop: 8, fontSize: 12.5 }} />
+      {candidatos.length > 0 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>{candidatos.map(chipIns)}</div>
+      )}
+
+      {destino && outraUnidade && (
+        <div style={{ marginTop: 10, background: "#FBF3D9", border: "1px solid #E8D48A", borderRadius: 10, padding: "9px 12px", fontSize: 12, color: "#7A6A1E", lineHeight: 1.6 }}>
+          Unidades diferentes: "{insumo.nome}" está em <b>{insumo.unidade}</b> e "{destino.nome}" em <b>{destino.unidade}</b>.
+          Juntar assim misturaria as quantidades. Troque a unidade de um deles aqui no Cadastro e volte à lixeira.
+        </div>
+      )}
+
+      {destino && !outraUnidade && (
+        <div style={{ marginTop: 10, background: "#FDF6EC", border: "1px solid #E8D48A", borderRadius: 10, padding: "10px 12px", color: "#5C4A0E" }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Juntar "{insumo.nome}" em "{destino.nome}"?</div>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.7 }}>
+            {pedacos.length > 0 && <li>{pedacos.join(", ")} passam para "{destino.nome}", com o estoque e o histórico de preços</li>}
+            <li>"{insumo.nome}" deixa de existir e vira apelido de "{destino.nome}": a próxima nota com esse nome entra como "{destino.nome}"</li>
+            <li><b>Não tem botão de desfazer</b></li>
+          </ul>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <button onClick={juntar} disabled={trabalhando}
+              style={{ ...btnPrimary, padding: "7px 12px", fontSize: 12, borderRadius: 8, opacity: trabalhando ? 0.5 : 1 }}>
+              {trabalhando ? "Juntando…" : "Sim, é o mesmo produto: juntar"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {erroLocal && <div style={{ fontSize: 12, color: "#A32D2D", marginTop: 8 }}>{erroLocal}</div>}
+      <button onClick={onFechar} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", fontWeight: 400, marginTop: 8 }}>fechar</button>
+    </div>
+  );
 }
 
 function SubstituirInsumo({ insumo, insumos, onFechar, onPronto, onErro }) {
