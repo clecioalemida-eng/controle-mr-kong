@@ -271,7 +271,10 @@
         temEmb = true;
         avisos += `<div class="aviso warn">📦 ${prov.motivo === "nome" ? `A nota diz <b>${esc(prov.e.nome)}</b>` : `O preço parece ser de uma <b>${esc(prov.e.nome)}</b>`} (1 ${esc(prov.e.nome)} = ${fmt(prov.e.quantidade, 3)} ${esc(ins.unidade)}).
           ${[prov.e, ...embs.filter((e) => e !== prov.e)].map(botaoEmb).join(" ")}</div>`;
-      } else if (!(ins.preco_ref && it.preco_unitario > 0 && it.preco_unitario <= ins.preco_ref * 1.5)) {
+      } else if (ins.unidade !== it.unidade
+          || !(ins.preco_ref && it.preco_unitario > 0 && it.preco_unitario <= ins.preco_ref * 1.5)) {
+        // unidade diferente da do estoque (veio "un", o insumo é "kg"): quase sempre é a embalagem.
+        // Não dá para confiar só no preço: se a última compra foi lançada por caixa, o "antes" é o da caixa.
         avisos += `<div class="aviso">📦 Veio em embalagem? ${embs.map(botaoEmb).join(" ")}</div>`;
       }
     }
