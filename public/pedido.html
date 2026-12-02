@@ -129,9 +129,11 @@
   function embalagemProvavel(embs, nomeLido, preco, custo) {
     if (!embs || !embs.length) return null;
     const c = Number(custo) || 0, p = Number(preco) || 0;
-    if (c > 0 && p > 0 && p <= c * 2.5) return null; // preço já é o da unidade
+    // a nota diz "CX" e o insumo tem caixa cadastrada: oferece, seja qual for o preço
+    // (o preço de antes pode ser o da caixa, se a última compra foi lançada por caixa)
     const citada = embs.find((e) => notaFala(nomeLido, e.nome));
     if (citada) return { e: citada, motivo: "nome" };
+    if (c > 0 && p > 0 && p <= c * 2.5) return null; // preço já é o da unidade
     if (c > 0 && p > c * 3) {
       const m = [...embs].sort((a, b) => Math.abs(p / a.quantidade - c) - Math.abs(p / b.quantidade - c))[0];
       if (m && p / m.quantidade < c * 2.5) return { e: m, motivo: "preco" };
@@ -271,10 +273,9 @@
         temEmb = true;
         avisos += `<div class="aviso warn">📦 ${prov.motivo === "nome" ? `A nota diz <b>${esc(prov.e.nome)}</b>` : `O preço parece ser de uma <b>${esc(prov.e.nome)}</b>`} (1 ${esc(prov.e.nome)} = ${fmt(prov.e.quantidade, 3)} ${esc(ins.unidade)}).
           ${[prov.e, ...embs.filter((e) => e !== prov.e)].map(botaoEmb).join(" ")}</div>`;
-      } else if (ins.unidade !== it.unidade
-          || !(ins.preco_ref && it.preco_unitario > 0 && it.preco_unitario <= ins.preco_ref * 1.5)) {
-        // unidade diferente da do estoque (veio "un", o insumo é "kg"): quase sempre é a embalagem.
-        // Não dá para confiar só no preço: se a última compra foi lançada por caixa, o "antes" é o da caixa.
+      } else {
+        // o insumo tem embalagem cadastrada: o botão fica sempre à mão até converter.
+        // Não dá para confiar no preço: se a última compra foi lançada por caixa, o "antes" é o da caixa.
         avisos += `<div class="aviso">📦 Veio em embalagem? ${embs.map(botaoEmb).join(" ")}</div>`;
       }
     }
