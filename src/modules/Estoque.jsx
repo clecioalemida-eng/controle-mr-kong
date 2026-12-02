@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { ChevronLeft, AlertTriangle, Truck, SlidersHorizontal, Search, RefreshCw, Loader2, Pencil, Check, Trash2 } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
 import { useParecidos, AvisoParecidos, EscolherTipo, esquecerInsumos } from "./AvisoParecidos";
+import { buscarEmbalagens, converter, textoEmbalagem } from "../lib/embalagens";
 
 function fmt(v, unidade) {
   const n = (v ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
@@ -496,6 +497,11 @@ function CompraManual({ onVoltar }) {
   // Produto novo: tipo obrigatório e "é outro produto" quando há parecidos.
   const [tipoNovo, setTipoNovo] = useState("");
   const [outroProduto, setOutroProduto] = useState(false);
+  // "Como você compra" (migração 224): comprou em caixa? digita em caixa e
+  // o painel lança na unidade do estoque.
+  const [embalagensIns, setEmbalagensIns] = useState({});
+  const [embComprada, setEmbComprada] = useState(null);
+  useEffect(() => { buscarEmbalagens(true).then((m) => setEmbalagensIns(m || {})); }, []);
 
   useEffect(() => {
     supabase.from("insumos").select("id, nome, unidade, composto").order("nome").then(({ data }) => setInsumos(data || []));
@@ -506,7 +512,9 @@ function CompraManual({ onVoltar }) {
   const parecidosItem = useParecidos(insumoSelecionado ? "" : itemNome);
   useEffect(() => {
     if (insumoSelecionado) setItemUnidade(insumoSelecionado.unidade);
+    setEmbComprada(null);
   }, [insumoSelecionado?.id]);
+  const embsDoItem = insumoSelecionado ? (embalagensIns[insumoSelecionado.id] || []) : [];
 
   const aplicarCalculadoraPacotes = () => {
     const qtd = parseFloat(calcPacotes.qtd) || 0;
@@ -520,8 +528,11 @@ function CompraManual({ onVoltar }) {
   const salvar = async () => {
     const nome = itemNome.trim();
     const fornecedor = fornecedorNome.trim();
-    const qtd = parseFloat(quantidade) || 0;
-    const preco = parseFloat(valorUnitario) || 0;
+    // em caixa: 1 cx a R$ 79,50 vira 144 un a R$ 0,55
+    const conv = embComprada && insumoSelecionado
+      ? converter(parseFloat(quantidade) || 0, parseFloat(valorUnitario) || 0, embComprada) : null;
+    const qtd = conv ? conv.quantidade : (parseFloat(quantidade) || 0);
+    const preco = conv ? conv.preco : (parseFloat(valorUnitario) || 0);
     if (!nome) { setErro("Informe o item comprado."); return; }
     if (!fornecedor) { setErro("Informe o fornecedor."); return; }
     if (qtd <= 0) { setErro("Informe a quantidade comprada."); return; }
@@ -642,24 +653,44 @@ function CompraManual({ onVoltar }) {
           </div>
         </div>
 
+        {embsDoItem.length > 0 && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8, fontSize: 11.5, color: "#8A8778" }}>
+            Comprou em:
+            {[null, ...embsDoItem].map((e) => {
+              const ativo = (embComprada?.id || null) === (e?.id || null);
+              return (
+                <button key={e?.id || "un"} onClick={() => setEmbComprada(e)}
+                  style={{ border: ativo ? "1px solid #22231F" : "1px solid #E8E2D2", background: ativo ? "#22231F" : "#FFFFFF",
+                           color: ativo ? "#F3EFE3" : "#22231F", borderRadius: 999, padding: "4px 10px", fontSize: 11.5, cursor: "pointer", fontFamily: "inherit" }}>
+                  {e ? `${e.nome} (${Number(e.quantidade).toLocaleString("pt-BR")} ${insumoSelecionado.unidade})` : insumoSelecionado.unidade}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 3 }}>Quantidade</label>
+            <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 3 }}>Quantidade{embComprada ? ` (${embComprada.nome})` : ""}</label>
             <input type="number" value={quantidade} onChange={(e) => setQuantidade(e.target.value)}
               style={{ width: "100%", boxSizing: "border-box", padding: "7px 8px", borderRadius: 6, border: "1px solid #E8E2D2", fontSize: 13 }} />
           </div>
           <div style={{ width: 70 }}>
             <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 3 }}>Unidade</label>
+            {embComprada ? (
+              <div style={{ padding: "7px 6px", borderRadius: 6, border: "1px solid #E8E2D2", fontSize: 13, background: "#F6F1E7" }}>{embComprada.nome}</div>
+            ) : (
             <select value={itemUnidade} onChange={(e) => setItemUnidade(e.target.value)} disabled={!!insumoSelecionado}
               style={{ width: "100%", padding: "7px 4px", borderRadius: 6, border: "1px solid #E8E2D2", fontSize: 13, background: insumoSelecionado ? "#F6F1E7" : "#FFFFFF" }}>
               {UNIDADES.map((u) => <option key={u} value={u}>{u}</option>)}
             </select>
+            )}
           </div>
         </div>
 
         <div style={{ display: "flex", gap: 8 }}>
           <div style={{ flex: 1 }}>
-            <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 3 }}>Valor unitário</label>
+            <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 3 }}>{embComprada ? `Valor por ${embComprada.nome}` : "Valor unitário"}</label>
             <input type="number" step="0.01" value={valorUnitario} onChange={(e) => setValorUnitario(e.target.value)}
               style={{ width: "100%", boxSizing: "border-box", padding: "7px 8px", borderRadius: 6, border: "1px solid #E8E2D2", fontSize: 13 }} />
           </div>
@@ -674,6 +705,16 @@ function CompraManual({ onVoltar }) {
               style={{ width: "100%", boxSizing: "border-box", padding: "7px 8px", borderRadius: 6, border: "1px solid #37A0E5", fontSize: 13 }} />
           </div>
         </div>
+        {embComprada && insumoSelecionado && (parseFloat(quantidade) || 0) > 0 && (() => {
+          const c = converter(parseFloat(quantidade) || 0, parseFloat(valorUnitario) || 0, embComprada);
+          return (
+            <div style={{ marginTop: 8, background: "#EAF3DE", color: "#27500A", borderRadius: 8, padding: "7px 10px", fontSize: 12 }}>
+              Entra no estoque: <b>{c.quantidade.toLocaleString("pt-BR")} {insumoSelecionado.unidade}</b> a{" "}
+              <b>{c.preco.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 4 })}</b> por {insumoSelecionado.unidade}
+              {" "}· {textoEmbalagem(embComprada, insumoSelecionado.unidade)}
+            </div>
+          );
+        })()}
       </div>
 
       <div style={{ ...cardStyle, marginBottom: 14 }}>
