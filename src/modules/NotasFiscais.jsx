@@ -2378,7 +2378,7 @@ function Conferencia({ documento, onVoltar }) {
                   );
                   // preço já é o da unidade: não oferece converter de novo
                   const custo = Number(insumoVinculadoRow?.custo_medio_atual) || 0;
-                  if (custo > 0 && Number(item.preco_unitario) <= custo * 1.5) return null;
+                  if (custo > 0 && Number(item.preco_unitario) > 0 && Number(item.preco_unitario) <= custo * 1.5) return null;
                   return (
                     <div style={{ padding: "0 10px 8px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 11.5, color: "#8A8778" }}>
                       Veio em embalagem? {embs.map((e) => (
