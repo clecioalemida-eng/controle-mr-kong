@@ -17,8 +17,10 @@
 //   2. Comprado sem ficha — para onde ele vai? (o tipo do insumo)
 //   3. Na ficha, nunca comprados — para cada um, os comprados mais
 //      parecidos (juntar: fica o nome da ficha, o da nota vira apelido),
-//      manter (feito na casa, ou vai comprar) ou excluir (sai das fichas,
-//      com desfazer)
+//      manter (feito na casa, ou vai comprar), excluir (sai das fichas,
+//      com desfazer) ou trocar na ficha (o insumo tem nome de coisa vendida,
+//      "Adicional de mel": a ficha passa a usar o Mel comprado, na
+//      quantidade de cada porção, e o insumo antigo é apagado; com desfazer)
 //      Soltos — sem compra e sem ficha: excluir ou manter
 //   4. Entrou como "não é insumo" — ligar a um produto (só vale para as
 //      próximas notas; as já confirmadas não voltam ao estoque)
@@ -349,7 +351,7 @@ export default function ArrumarCadastro({ irPara }) {
 
       {/* 3. soltos */}
       <NuncaComprados lista={g.nuncaLista} comprados={g.comprados} semFicha={g.semFicha} feitosAqui={feitosAqui}
-        ocupado={ocupado} agir={agir} setAviso={setAviso} decidir={decidir} />
+        todos={g.ins} ocupado={ocupado} agir={agir} setAviso={setAviso} decidir={decidir} />
 
       <div style={card}>
         <div style={titulo}>Soltos: sem compra e sem ficha</div>
@@ -505,7 +507,7 @@ function LinhaNaoInsumo({ n, insumos, ocupado, onLigar, onDespesa, resposta }) {
 // parecidos (até 2) e oferece juntar — fica o nome da ficha, o da nota vira
 // apelido. Manter: feito na casa, ou ainda vai comprar. Excluir: tira das
 // fichas e apaga o cadastro, guardando tudo para o desfazer.
-function NuncaComprados({ lista, comprados, semFicha, feitosAqui, ocupado, agir, setAviso, decidir }) {
+function NuncaComprados({ lista, comprados, semFicha, todos, feitosAqui, ocupado, agir, setAviso, decidir }) {
   const [aberto, setAberto] = useState(true);
   const { registrar } = useContext(Historico);
   const semFichaIds = useMemo(() => new Set(semFicha.map((i) => i.id)), [semFicha]);
@@ -568,6 +570,57 @@ function NuncaComprados({ lista, comprados, semFicha, feitosAqui, ocupado, agir,
     });
   });
 
+  // trocar na ficha: cada linha (de prato ou de receita) passa a usar o
+  // produto comprado, na quantidade digitada; depois o insumo antigo some.
+  // linhas: [{ tabela, id, dono, quantidade, nova }] — dono = prato_id ou insumo_pai_id
+  const trocar = (i, alvo, linhas) => agir(i.id, async () => {
+    const { data: linha_, error: e0 } = await supabase.from("insumos").select("*").eq("id", i.id).single();
+    if (e0) throw e0;
+    const { data: apelidos } = await supabase.from("insumo_sinonimos").select("*").eq("insumo_id", i.id);
+    const { data: embs } = await supabase.from("insumo_embalagens").select("*").eq("insumo_id", i.id);
+    const feitos = []; // o que voltar no desfazer, na ordem inversa
+    const voltar = async () => {
+      for (const f of [...feitos].reverse()) await f();
+    };
+    try {
+      for (const l of linhas) {
+        const campoItem = l.tabela === "prato_insumos" ? "insumo_id" : "insumo_filho_id";
+        const campoDono = l.tabela === "prato_insumos" ? "prato_id" : "insumo_pai_id";
+        // a ficha já tem o produto escolhido? soma, em vez de repetir a linha
+        const { data: ja } = await supabase.from(l.tabela).select("*").eq(campoDono, l.dono).eq(campoItem, alvo.id);
+        if (ja && ja.length) {
+          const antes = Number(ja[0].quantidade) || 0;
+          const { data: original } = await supabase.from(l.tabela).select("*").eq("id", l.id).single();
+          const { error: e1 } = await supabase.from(l.tabela).update({ quantidade: antes + l.nova }).eq("id", ja[0].id);
+          if (e1) throw e1;
+          feitos.push(async () => { await supabase.from(l.tabela).update({ quantidade: antes }).eq("id", ja[0].id); });
+          const { error: e2 } = await supabase.from(l.tabela).delete().eq("id", l.id);
+          if (e2) throw e2;
+          feitos.push(async () => { if (original) await supabase.from(l.tabela).insert(original); });
+        } else {
+          const { error: e3 } = await supabase.from(l.tabela).update({ [campoItem]: alvo.id, quantidade: l.nova }).eq("id", l.id);
+          if (e3) throw e3;
+          feitos.push(async () => { await supabase.from(l.tabela).update({ [campoItem]: i.id, quantidade: l.quantidade }).eq("id", l.id); });
+        }
+      }
+      const { error: e4 } = await supabase.from("insumos").delete().eq("id", i.id);
+      if (e4) throw new Error(/foreign key|violates|restrict/i.test(e4.message || "")
+        ? `As fichas foram trocadas de volta: "${i.nome}" tem histórico no estoque (contagem ou ajuste) e não pode ser apagado.`
+        : e4.message);
+    } catch (e) {
+      await voltar();
+      throw e;
+    }
+    setAviso(`${linhas.length === 1 ? "A ficha agora usa" : `As ${linhas.length} fichas agora usam`} "${alvo.nome}" no lugar de "${i.nome}", que foi apagado.`);
+    registrar(`${i.nome} trocado por ${alvo.nome} na ficha`, async () => {
+      const { error: r1 } = await supabase.from("insumos").insert(linha_);
+      if (r1) throw r1;
+      await voltar();
+      if (apelidos?.length) await supabase.from("insumo_sinonimos").insert(apelidos);
+      if (embs?.length) await supabase.from("insumo_embalagens").insert(embs);
+    });
+  });
+
   return (
     <div style={card}>
       <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
@@ -580,15 +633,16 @@ function NuncaComprados({ lista, comprados, semFicha, feitosAqui, ocupado, agir,
       </div>
       {aberto && lista.slice(0, 80).map((i) => (
         <LinhaNuncaComprado key={i.id} i={i} feito={feitosAqui.has(i.id)} palpites={palpites.get(i.id) || []}
-          comprados={comprados} ocupado={ocupado} agir={agir} setAviso={setAviso}
-          onJuntar={juntar} onManter={manter} onExcluir={excluir} />
+          comprados={comprados} todos={todos} ocupado={ocupado} agir={agir} setAviso={setAviso}
+          onJuntar={juntar} onManter={manter} onExcluir={excluir} onTrocar={trocar} />
       ))}
       {aberto && lista.length > 80 && <div style={{ ...explica, marginTop: 8 }}>Mostrando 80 de {lista.length}.</div>}
     </div>
   );
 }
 
-function LinhaNuncaComprado({ i, feito, palpites, comprados, ocupado, agir, setAviso, onJuntar, onManter, onExcluir }) {
+function LinhaNuncaComprado({ i, feito, palpites, comprados, todos, ocupado, agir, setAviso, onJuntar, onManter, onExcluir, onTrocar }) {
+  const [troca, setTroca] = useState(null); // { busca, alvo, linhas: [{ tabela, id, dono, nomeDono, quantidade, texto }] }
   const [busca, setBusca] = useState(null);       // null = fechada
   const [juntarCom, setJuntarCom] = useState(null); // confirmação do juntar
   const [fichas, setFichas] = useState(null);     // confirmação do excluir: nomes das fichas
@@ -599,13 +653,45 @@ function LinhaNuncaComprado({ i, feito, palpites, comprados, ocupado, agir, setA
     return comprados.filter((a) => a.id !== i.id && chaveNome(a.nome).includes(t)).slice(0, 6);
   }, [busca, comprados, i.id]);
 
+  // abre o "Trocar na ficha": carrega as fichas (e receitas) onde ele está
+  const abrirTroca = async () => {
+    if (troca) { setTroca(null); return; }
+    setJuntarCom(null); setBusca(null); setFichas(null);
+    const { data: pi } = await supabase.from("prato_insumos").select("id, prato_id, quantidade, pratos(nome)").eq("insumo_id", i.id);
+    const { data: rc } = await supabase.from("insumo_composicao").select("id, insumo_pai_id, quantidade").eq("insumo_filho_id", i.id);
+    const nomeInsumo = (id) => (todos.find((x) => x.id === id) || {}).nome || "outro insumo";
+    setTroca({
+      busca: "", alvo: null,
+      linhas: [
+        ...(pi || []).map((l) => ({ tabela: "prato_insumos", id: l.id, dono: l.prato_id, nomeDono: l.pratos?.nome || "prato", quantidade: Number(l.quantidade) || 0, texto: "" })),
+        ...(rc || []).map((l) => ({ tabela: "insumo_composicao", id: l.id, dono: l.insumo_pai_id, nomeDono: `receita de ${nomeInsumo(l.insumo_pai_id)}`, quantidade: Number(l.quantidade) || 0, texto: "" })),
+      ],
+    });
+  };
+  const escolherAlvo = (a) => setTroca((t) => ({
+    ...t, alvo: a,
+    // sempre em branco: "1 l de Adicional de mel" é uma porção, não um litro de
+    // mel — copiar a quantidade de hoje tiraria 1 litro de mel a cada venda
+    linhas: t.linhas.map((l) => ({ ...l, texto: "" })),
+  }));
+  const candidatosTroca = useMemo(() => {
+    if (!troca) return [];
+    const t = chaveNome(troca.busca || "");
+    const base = todos.filter((a) => a.id !== i.id);
+    if (t.length < 2) return [...base].filter((a) => a.compras > 0).sort((x, y) => notaPar(y.nome, i.nome) - notaPar(x.nome, i.nome)).slice(0, 4);
+    return base.filter((a) => chaveNome(a.nome).includes(t)).sort((x, y) => (y.compras > 0) - (x.compras > 0)).slice(0, 6);
+  }, [troca, todos, i.id, i.nome]);
+  // "0,03", "0.03" e "1.000,5" (com vírgula, o ponto é de milhar)
+  const numero = (t) => { const x = String(t || "").trim(); return Number(x.includes(",") ? x.replace(/\./g, "").replace(",", ".") : x); };
+  const trocaPronta = troca && troca.alvo && troca.linhas.length > 0 && troca.linhas.every((l) => numero(l.texto) > 0);
+
   const pedirExcluir = async () => {
-    setJuntarCom(null); setBusca(null);
+    setJuntarCom(null); setBusca(null); setTroca(null);
     const { data } = await supabase.from("prato_insumos").select("pratos(nome)").eq("insumo_id", i.id);
     setFichas((data || []).map((x) => x.pratos?.nome).filter(Boolean));
   };
   const botaoJuntar = (a, k) => (
-    <button key={a.id} disabled={travado} onClick={() => { setFichas(null); setJuntarCom(a); }}
+    <button key={a.id} disabled={travado} onClick={() => { setFichas(null); setTroca(null); setJuntarCom(a); }}
       style={estilo(k === 0 ? btnEscuro : btnClaro, travado)}>
       Juntar com {a.nome} · comprado {a.compras}×{a.unidade !== i.unidade ? ` · ${a.unidade}` : ""}
     </button>
@@ -627,7 +713,8 @@ function LinhaNuncaComprado({ i, feito, palpites, comprados, ocupado, agir, setA
                 {palpites.length === 0 ? "nenhum comprado parecido" : palpites.length === 1 ? "provável:" : "prováveis:"}
               </span>
               {palpites.map(botaoJuntar)}
-              <button disabled={travado} style={estilo(btnClaro, travado)} onClick={() => { setFichas(null); setJuntarCom(null); setBusca(busca === null ? "" : null); }}>outro produto…</button>
+              <button disabled={travado} style={estilo(btnClaro, travado)} onClick={() => { setFichas(null); setJuntarCom(null); setTroca(null); setBusca(busca === null ? "" : null); }}>outro produto…</button>
+              <button disabled={travado} style={estilo({ ...btnClaro, borderColor: ESCURO }, travado)} onClick={abrirTroca}>Trocar na ficha…</button>
             </>
           )}
           <button disabled={travado} style={estilo(btnClaro, travado)} onClick={() => onManter(i)}>Manter</button>
@@ -645,6 +732,49 @@ function LinhaNuncaComprado({ i, feito, palpites, comprados, ocupado, agir, setA
             </div>
           ))}
           {chaveNome(busca).length >= 2 && achados.length === 0 && <div style={{ fontSize: 12, color: CINZA }}>Nenhum produto comprado com esse nome.</div>}
+        </div>
+      )}
+      {troca && !feito && (
+        <div style={{ marginTop: 8, background: "#FBF8F1", border: "1px solid #C9C2AE", borderRadius: 10, padding: "10px 12px", maxWidth: 680 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: ESCURO, marginBottom: 6 }}>Trocar "{i.nome}" pelo que você compra</div>
+          <input value={troca.busca} autoFocus onChange={(e) => setTroca({ ...troca, busca: e.target.value })} placeholder="Procurar o produto comprado (ex.: mel)"
+            style={{ width: "100%", boxSizing: "border-box", padding: "7px 9px", borderRadius: 7, border: "1px solid #E8E2D2", fontSize: 13, fontFamily: "inherit", marginBottom: 4 }} />
+          {candidatosTroca.map((a) => (
+            <div key={a.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 0", fontSize: 12.5 }}>
+              <span style={{ flex: 1 }}>{a.nome} <span style={{ color: CINZA }}>· {a.unidade}{a.compras > 0 ? ` · comprado ${a.compras}×` : " · nunca comprado"}</span></span>
+              {troca.alvo?.id === a.id
+                ? <span style={{ ...btnEscuro, cursor: "default" }}>escolhido</span>
+                : <button style={btnClaro} onClick={() => escolherAlvo(a)}>Escolher</button>}
+            </div>
+          ))}
+          {chaveNome(troca.busca).length >= 2 && candidatosTroca.length === 0 && <div style={{ fontSize: 12, color: CINZA }}>Nenhum produto com esse nome.</div>}
+          {troca.linhas.length === 0 && <div style={{ fontSize: 12, color: "#A32D2D", marginTop: 6 }}>Não achei "{i.nome}" em nenhuma ficha: use Excluir.</div>}
+          {troca.alvo && troca.linhas.length > 0 && (
+            <>
+              <div style={{ borderTop: "1px solid #EFE9DA", marginTop: 8, paddingTop: 8, fontSize: 12, color: "#5C5A4E" }}>
+                Quanto de <b>{troca.alvo.nome}</b> vai em cada ficha{troca.alvo.unidade !== i.unidade ? ` (em ${troca.alvo.unidade})` : ""}:
+              </div>
+              {troca.linhas.map((l, k) => (
+                <div key={l.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 0", fontSize: 12.5, flexWrap: "wrap" }}>
+                  <span style={{ flex: 1, minWidth: 180 }}>{l.nomeDono} <span style={{ color: CINZA }}>· hoje: {String(l.quantidade).replace(".", ",")} {i.unidade} de "{i.nome}"</span></span>
+                  <input value={l.texto} inputMode="decimal" placeholder="0,03"
+                    onChange={(e) => setTroca({ ...troca, linhas: troca.linhas.map((x, j) => (j === k ? { ...x, texto: e.target.value } : x)) })}
+                    style={{ width: 90, padding: "6px 8px", borderRadius: 7, border: `1px solid ${numero(l.texto) > 0 ? "#C9C2AE" : "#E8A0A0"}`, fontSize: 13, fontFamily: "inherit", textAlign: "right" }} />
+                  <span style={{ width: 28, color: CINZA }}>{troca.alvo.unidade}</span>
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
+                <button disabled={!trocaPronta || travado} style={estilo(btnEscuro, !trocaPronta || travado)}
+                  onClick={() => { const t = troca; setTroca(null); onTrocar(i, t.alvo, t.linhas.map((l) => ({ ...l, nova: numero(l.texto) }))); }}>
+                  Trocar e excluir "{i.nome}"
+                </button>
+                <button onClick={() => setTroca(null)} style={{ border: "none", background: "none", color: CINZA, fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>cancelar</button>
+              </div>
+              <div style={{ fontSize: 11.5, color: CINZA, marginTop: 4 }}>
+                {trocaPronta ? "Tem desfazer: as fichas voltam como estavam e o cadastro volta." : "Preencha a quantidade de cada ficha."}
+              </div>
+            </>
+          )}
         </div>
       )}
       {juntarCom && (
