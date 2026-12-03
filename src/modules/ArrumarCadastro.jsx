@@ -15,7 +15,11 @@
 //      juntar_e_lembrar(): leva ficha, estoque e compras para um só e
 //      guarda o nome antigo como sinônimo, para a próxima nota cair certo.
 //   2. Comprado sem ficha — para onde ele vai? (o tipo do insumo)
-//   3. Soltos — sem compra e sem ficha: excluir ou manter
+//   3. Na ficha, nunca comprados — para cada um, os comprados mais
+//      parecidos (juntar: fica o nome da ficha, o da nota vira apelido),
+//      manter (feito na casa, ou vai comprar) ou excluir (sai das fichas,
+//      com desfazer)
+//      Soltos — sem compra e sem ficha: excluir ou manter
 //   4. Entrou como "não é insumo" — ligar a um produto (só vale para as
 //      próximas notas; as já confirmadas não voltam ao estoque)
 //
@@ -72,6 +76,12 @@ export default function ArrumarCadastro({ irPara }) {
     setBarraFechada(false);
   }, []);
   useEffect(() => { buscarCentrosDespesa().then(setCentros); }, []);
+  // os que têm receita (insumos.composto): são feitos na cozinha, não se compram
+  const [feitosAqui, setFeitosAqui] = useState(() => new Set());
+  useEffect(() => {
+    supabase.from("insumos").select("id").eq("composto", true)
+      .then(({ data }) => setFeitosAqui(new Set((data || []).map((x) => x.id))));
+  }, []);
 
   const carregar = useCallback(async () => {
     const { data, error } = await supabase.rpc("cadastro_insumos_raio");
@@ -183,6 +193,9 @@ export default function ArrumarCadastro({ irPara }) {
     const semFicha = ins.filter((i) => i.compras > 0 && !emUso(i) && !foraDeFicha(i));
     const nuncaComprados = ins.filter((i) => i.compras === 0 && emUso(i));
     const soltos = ins.filter((i) => i.compras === 0 && !emUso(i) && !dec[`solto:${i.id}`]);
+    // os que você marcou "manter" saem da fila (a conta dos pares continua com todos)
+    const nuncaLista = nuncaComprados.filter((i) => !dec[`nunca:${i.id}`]);
+    const comprados = ins.filter((i) => i.compras > 0);
     const chavePar = (a, b) => `par:${[a.id, b.id].sort().join(":")}`;
 
     // pares: sem ficha × nunca comprado, e qualquer par com o mesmo nome
@@ -208,7 +221,7 @@ export default function ArrumarCadastro({ irPara }) {
     const faltaFicha = semFicha.filter((i) => i.tipo);
     const naoInsumo = (dados.nao_insumo || []).filter((n) => !dec[`nao:${chaveNome(n.nome)}`]);
     const completos = ins.filter((i) => (i.compras > 0 && emUso(i)) || foraDeFicha(i)).length;
-    return { ins, semFicha, nuncaComprados, soltos, pares, paraOnde, faltaFicha, naoInsumo, completos };
+    return { ins, semFicha, nuncaComprados, nuncaLista, comprados, soltos, pares, paraOnde, faltaFicha, naoInsumo, completos };
   }, [dados]);
 
   if (erro && !dados) return <div style={aviso_}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /> {erro}</div>;
@@ -227,7 +240,7 @@ export default function ArrumarCadastro({ irPara }) {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8, marginTop: 10 }}>
           <Numero titulo="Comprados sem ficha" valor={g.semFicha.length} sub="entram e não saem" />
-          <Numero titulo="Na ficha, nunca comprados" valor={g.nuncaComprados.length} sub="muitas vezes o mesmo produto com outro nome" />
+          <Numero titulo="Na ficha, nunca comprados" valor={g.nuncaLista.length} sub="muitas vezes o mesmo produto com outro nome" />
           <Numero titulo="Soltos" valor={g.soltos.length} sub="sem compra e sem ficha" />
           <Numero titulo='Entrou como "não é insumo"' valor={g.naoInsumo.length} sub="confira se é produto" />
         </div>
@@ -335,7 +348,8 @@ export default function ArrumarCadastro({ irPara }) {
       </div>
 
       {/* 3. soltos */}
-      <NuncaComprados lista={g.nuncaComprados} ocupado={!!ocupado} agir={agir} setAviso={setAviso} />
+      <NuncaComprados lista={g.nuncaLista} comprados={g.comprados} semFicha={g.semFicha} feitosAqui={feitosAqui}
+        ocupado={ocupado} agir={agir} setAviso={setAviso} decidir={decidir} />
 
       <div style={card}>
         <div style={titulo}>Soltos: sem compra e sem ficha</div>
@@ -487,25 +501,205 @@ function LinhaNaoInsumo({ n, insumos, ocupado, onLigar, onDespesa, resposta }) {
 }
 
 // "Na ficha, nunca comprados": quase sempre o mesmo produto que chega na
-// nota com outro nome. A lista fica recolhida; corrigir o nome aqui faz o
-// par aparecer em "Parecem o mesmo produto".
-function NuncaComprados({ lista, ocupado, agir, setAviso }) {
-  const [aberto, setAberto] = useState(false);
+// nota com outro nome. Para cada um, a tela mostra os comprados mais
+// parecidos (até 2) e oferece juntar — fica o nome da ficha, o da nota vira
+// apelido. Manter: feito na casa, ou ainda vai comprar. Excluir: tira das
+// fichas e apaga o cadastro, guardando tudo para o desfazer.
+function NuncaComprados({ lista, comprados, semFicha, feitosAqui, ocupado, agir, setAviso, decidir }) {
+  const [aberto, setAberto] = useState(true);
+  const { registrar } = useContext(Historico);
+  const semFichaIds = useMemo(() => new Set(semFicha.map((i) => i.id)), [semFicha]);
+  const palpites = useMemo(() => {
+    const m = new Map();
+    lista.forEach((b) => {
+      const notas = comprados.filter((a) => a.id !== b.id)
+        .map((a) => ({ a, nota: notaPar(a.nome, b.nome) + (semFichaIds.has(a.id) ? 0.05 : 0) }))
+        .filter((x) => x.nota >= 0.4)
+        .sort((x, y) => y.nota - x.nota)
+        .slice(0, 2);
+      m.set(b.id, notas.map((x) => x.a));
+    });
+    return m;
+  }, [lista, comprados, semFichaIds]);
   if (!lista.length) return null;
+
+  // juntar o comprado (origem) no item da ficha (destino): fica o nome da ficha
+  const juntar = (comprado, daFicha) => agir(daFicha.id, async () => {
+    if (comprado.unidade !== daFicha.unidade) throw new Error(`Unidades diferentes (${comprado.unidade} e ${daFicha.unidade}): troque a unidade de um deles na aba Insumos antes de juntar.`);
+    const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: comprado.id, p_destino: daFicha.id });
+    if (error) throw error;
+    setAviso(`"${comprado.nome}" foi juntado em "${daFicha.nome}": as próximas notas com "${comprado.nome}" entram como "${daFicha.nome}".`);
+    registrar(`${comprado.nome} foi juntado em ${daFicha.nome}`, null);
+  });
+  const manter = (i) => agir(i.id, async () => {
+    await decidir(`nunca:${i.id}`, "manter");
+    registrar(`${i.nome} marcado "manter"`, () => apagarDecisao(`nunca:${i.id}`));
+  });
+  // excluir: guarda o cadastro, as linhas das fichas e das receitas, os
+  // apelidos e as embalagens, para o desfazer recriar tudo igual
+  const excluir = (i) => agir(i.id, async () => {
+    const { data: linha_, error: e0 } = await supabase.from("insumos").select("*").eq("id", i.id).single();
+    if (e0) throw e0;
+    const { data: naFicha } = await supabase.from("prato_insumos").select("*").eq("insumo_id", i.id);
+    const { data: naReceita } = await supabase.from("insumo_composicao").select("*").eq("insumo_filho_id", i.id);
+    const { data: apelidos } = await supabase.from("insumo_sinonimos").select("*").eq("insumo_id", i.id);
+    const { data: embs } = await supabase.from("insumo_embalagens").select("*").eq("insumo_id", i.id);
+    const { error: e1 } = await supabase.from("prato_insumos").delete().eq("insumo_id", i.id);
+    if (e1) throw e1;
+    const { error: e2 } = await supabase.from("insumo_composicao").delete().eq("insumo_filho_id", i.id);
+    if (e2) throw e2;
+    const { error: e3 } = await supabase.from("insumos").delete().eq("id", i.id);
+    if (e3) {
+      // não deu para apagar (tem contagem ou outro histórico): devolve as fichas
+      if (naFicha?.length) await supabase.from("prato_insumos").insert(naFicha);
+      if (naReceita?.length) await supabase.from("insumo_composicao").insert(naReceita);
+      throw new Error(/foreign key|violates|restrict/i.test(e3.message || "")
+        ? `"${i.nome}" tem histórico no estoque (contagem ou ajuste) e não pode ser apagado. Use Manter, ou junte com o produto comprado.`
+        : e3.message);
+    }
+    setAviso(`"${i.nome}" foi excluído${naFicha?.length ? ` e saiu de ${naFicha.length} ficha${naFicha.length > 1 ? "s" : ""}` : ""}.`);
+    registrar(`${i.nome} foi excluído`, async () => {
+      const { error: r1 } = await supabase.from("insumos").insert(linha_);
+      if (r1) throw r1;
+      if (naFicha?.length) { const { error: r2 } = await supabase.from("prato_insumos").insert(naFicha); if (r2) throw r2; }
+      if (naReceita?.length) { const { error: r3 } = await supabase.from("insumo_composicao").insert(naReceita); if (r3) throw r3; }
+      if (apelidos?.length) await supabase.from("insumo_sinonimos").insert(apelidos);
+      if (embs?.length) await supabase.from("insumo_embalagens").insert(embs);
+    });
+  });
+
   return (
     <div style={card}>
       <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
         <div style={{ ...titulo, flex: 1 }}>Na ficha, nunca comprados: {lista.length}</div>
         <button style={btnClaro} onClick={() => setAberto(!aberto)}>{aberto ? "Esconder" : "Ver a lista"}</button>
       </div>
-      <div style={explica}>Estão em ficha, mas nenhuma nota trouxe esse nome. Corrija o nome para o que vem na nota, ou junte com o produto comprado.</div>
+      <div style={explica}>
+        Estão em ficha, mas nenhuma nota trouxe esse nome. Para cada um, o produto comprado mais parecido:
+        juntar faz a ficha tirar do estoque o que você compra de verdade. Fica o nome da ficha; o da nota vira apelido.
+      </div>
       {aberto && lista.slice(0, 80).map((i) => (
-        <div key={i.id} style={linha}>
-          <NomeEditavel i={i} ocupado={ocupado} agir={agir} setAviso={setAviso} />
-        </div>
+        <LinhaNuncaComprado key={i.id} i={i} feito={feitosAqui.has(i.id)} palpites={palpites.get(i.id) || []}
+          comprados={comprados} ocupado={ocupado} agir={agir} setAviso={setAviso}
+          onJuntar={juntar} onManter={manter} onExcluir={excluir} />
       ))}
+      {aberto && lista.length > 80 && <div style={{ ...explica, marginTop: 8 }}>Mostrando 80 de {lista.length}.</div>}
     </div>
   );
+}
+
+function LinhaNuncaComprado({ i, feito, palpites, comprados, ocupado, agir, setAviso, onJuntar, onManter, onExcluir }) {
+  const [busca, setBusca] = useState(null);       // null = fechada
+  const [juntarCom, setJuntarCom] = useState(null); // confirmação do juntar
+  const [fichas, setFichas] = useState(null);     // confirmação do excluir: nomes das fichas
+  const travado = !!ocupado;
+  const achados = useMemo(() => {
+    const t = chaveNome(busca || "");
+    if (t.length < 2) return [];
+    return comprados.filter((a) => a.id !== i.id && chaveNome(a.nome).includes(t)).slice(0, 6);
+  }, [busca, comprados, i.id]);
+
+  const pedirExcluir = async () => {
+    setJuntarCom(null); setBusca(null);
+    const { data } = await supabase.from("prato_insumos").select("pratos(nome)").eq("insumo_id", i.id);
+    setFichas((data || []).map((x) => x.pratos?.nome).filter(Boolean));
+  };
+  const botaoJuntar = (a, k) => (
+    <button key={a.id} disabled={travado} onClick={() => { setFichas(null); setJuntarCom(a); }}
+      style={estilo(k === 0 ? btnEscuro : btnClaro, travado)}>
+      Juntar com {a.nome} · comprado {a.compras}×{a.unidade !== i.unidade ? ` · ${a.unidade}` : ""}
+    </button>
+  );
+
+  return (
+    <div style={{ ...linha, display: "block" }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "baseline", flexWrap: "wrap" }}>
+        <NomeEditavel i={i} ocupado={travado} agir={agir} setAviso={setAviso} />
+        {feito && <span style={{ background: "#E6F1FB", color: "#0C447C", borderRadius: 6, padding: "1px 8px", fontSize: 11, fontWeight: 700 }}>feito aqui</span>}
+      </div>
+      {ocupado === i.id ? <div style={{ fontSize: 12, color: CINZA, marginTop: 6 }}>Gravando…</div> : (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
+          {feito ? (
+            <span style={{ fontSize: 12, color: CINZA }}>tem receita: é feito na cozinha, não se compra</span>
+          ) : (
+            <>
+              <span style={{ fontSize: 12, color: CINZA }}>
+                {palpites.length === 0 ? "nenhum comprado parecido" : palpites.length === 1 ? "provável:" : "prováveis:"}
+              </span>
+              {palpites.map(botaoJuntar)}
+              <button disabled={travado} style={estilo(btnClaro, travado)} onClick={() => { setFichas(null); setJuntarCom(null); setBusca(busca === null ? "" : null); }}>outro produto…</button>
+            </>
+          )}
+          <button disabled={travado} style={estilo(btnClaro, travado)} onClick={() => onManter(i)}>Manter</button>
+          {!feito && <button disabled={travado} style={estilo({ ...btnClaro, color: "#A32D2D" }, travado)} onClick={pedirExcluir}>Excluir</button>}
+        </div>
+      )}
+      {busca !== null && !feito && (
+        <div style={{ marginTop: 8, background: "#FBF8F1", border: "1px solid #EFE9DA", borderRadius: 9, padding: "8px 10px", maxWidth: 620 }}>
+          <input value={busca} autoFocus onChange={(e) => setBusca(e.target.value)} placeholder="Procurar produto comprado"
+            style={{ width: "100%", boxSizing: "border-box", padding: "7px 9px", borderRadius: 7, border: "1px solid #E8E2D2", fontSize: 13, fontFamily: "inherit", marginBottom: 6 }} />
+          {achados.map((a) => (
+            <div key={a.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 0", fontSize: 12.5 }}>
+              <span style={{ flex: 1 }}>{a.nome} <span style={{ color: CINZA }}>· {a.unidade} · comprado {a.compras}×</span></span>
+              <button style={btnClaro} disabled={travado} onClick={() => { setBusca(null); setJuntarCom(a); }}>Juntar com este</button>
+            </div>
+          ))}
+          {chaveNome(busca).length >= 2 && achados.length === 0 && <div style={{ fontSize: 12, color: CINZA }}>Nenhum produto comprado com esse nome.</div>}
+        </div>
+      )}
+      {juntarCom && (
+        <ConfirmarJuntar origem={juntarCom} destino={i} ocupado={travado}
+          onCancelar={() => setJuntarCom(null)} onNaoSao={() => setJuntarCom(null)} rotuloNaoSao="Não é o mesmo"
+          onJuntar={() => { const a = juntarCom; setJuntarCom(null); onJuntar(a, i); }} />
+      )}
+      {fichas && (
+        <div style={{ marginTop: 8, background: "#FCEBEB", border: "1px solid #F7C1C1", borderRadius: 10, padding: "10px 12px", color: "#791F1F", fontSize: 12.5, lineHeight: 1.6 }}>
+          <b>Excluir "{i.nome}"?</b>{" "}
+          {fichas.length
+            ? <>Sai de {fichas.length} ficha{fichas.length > 1 ? "s" : ""}: {fichas.join(", ")}. A ficha fica sem esse item.</>
+            : <>Não está em ficha de prato (só em receita de outro insumo).</>}
+          {" "}Tem desfazer.
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button style={estilo({ ...btnEscuro, background: "#A32D2D", borderColor: "#A32D2D" }, travado)} disabled={travado}
+              onClick={() => { setFichas(null); onExcluir(i); }}>Sim, excluir</button>
+            <button style={{ border: "none", background: "none", color: "#791F1F", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }} onClick={() => setFichas(null)}>cancelar</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Nota de 0 a 1 para "o comprado A é o mesmo produto que o da ficha B".
+// A conta de palavras (insumoParecido) mais as grafias que a nota troca
+// ("CATCHUP" e "Ketchup"), e, para erro de digitação, quanto as letras batem.
+const GRAFIAS = [
+  [/\b(catchup|catshup|ketchup|kechup|ketchap)\b/g, "ketchup"],
+  [/\b(mussarela|mucarela|muzzarela|mozzarela|mozarela|muzarela)\b/g, "mussarela"],
+  [/\b(hamburguer|hamburger|hamburgue|hamb)\b/g, "hamburguer"],
+  [/\b(maionese|maionse|mayonese)\b/g, "maionese"],
+  [/\b(refri|refrigerante)\b/g, "refrigerante"],
+  [/\b(filet|fillet|file)\b/g, "file"],
+];
+function grafia(n) {
+  let t = chaveNome(n);
+  GRAFIAS.forEach(([re, troca]) => { t = t.replace(re, troca); });
+  return t;
+}
+function letras(t) {
+  const s = t.replace(/\s+/g, "");
+  const m = new Map();
+  for (let k = 0; k < s.length - 1; k++) { const b = s.slice(k, k + 2); m.set(b, (m.get(b) || 0) + 1); }
+  return { m, n: Math.max(0, s.length - 1) };
+}
+function notaPar(a, b) {
+  const ga = grafia(a), gb = grafia(b);
+  const palavrasJuntas = parecenca(ga, gb);
+  const la = letras(ga), lb = letras(gb);
+  let comum = 0;
+  la.m.forEach((q, k) => { comum += Math.min(q, lb.m.get(k) || 0); });
+  const dice = la.n + lb.n ? (2 * comum) / (la.n + lb.n) : 0;
+  return Math.max(palavrasJuntas, dice >= 0.6 ? dice * 0.9 : 0);
 }
 
 // Nome com lápis: corrige o nome que veio errado da leitura da nota. O nome
