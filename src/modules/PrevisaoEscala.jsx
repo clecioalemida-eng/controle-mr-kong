@@ -97,6 +97,37 @@ function turnosDoDia(dia, pessoas, prev, ajustes, cal) {
   return lista;
 }
 
+// "Quem trabalha" separado por setor, na ordem da casa. Quem está marcado
+// entra no setor da função do dia (diarista com "Função hoje" diferente
+// do cadastro muda de setor); quem não está, no setor do cadastro.
+// Dentro do setor, ordem alfabética (a lista já vem ordenada).
+const ORDEM_SETORES = [
+  { chave: "gerente", titulo: "Gerência" },
+  { chave: "caixa", titulo: "Caixa" },
+  { chave: "garcom", titulo: "Salão (garçons)" },
+  { chave: "chapa", titulo: "Chapa" },
+  { chave: "espeteiro", titulo: "Espeteiro" },
+  { chave: "cozinha", titulo: "Cozinha" },
+  { chave: "bar", titulo: "Bar" },
+  { chave: "limpeza", titulo: "Limpeza" },
+  { chave: "interno", titulo: "Equipe interna" },
+];
+function gruposPorSetor(lista, turnos) {
+  const porSetor = {};
+  lista.forEach((p) => {
+    const turno = turnos.find((t) => t.p.id === p.id);
+    const setor = String(turno?.papel || p.papel || "").trim() || "sem";
+    (porSetor[setor] = porSetor[setor] || []).push({ p, turno });
+  });
+  const conhecidos = ORDEM_SETORES.map((s) => s.chave);
+  const outros = Object.keys(porSetor).filter((k) => k !== "sem" && !conhecidos.includes(k)).sort();
+  return [
+    ...ORDEM_SETORES.filter((s) => porSetor[s.chave]),
+    ...outros.map((k) => ({ chave: k, titulo: PAPEL_LABEL[k] || k })),
+    ...(porSetor.sem ? [{ chave: "sem", titulo: "Sem setor" }] : []),
+  ].map((s) => ({ ...s, itens: porSetor[s.chave] }));
+}
+
 function conta(t, regra) {
   const papeis = regra.papeis || [];
   if (!papeis.length) return true;
@@ -567,15 +598,30 @@ export default function PrevisaoEscala() {
               <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar nome (inclui quem não vem há tempo)…"
                 style={{ ...inp, width: "100%", boxSizing: "border-box", paddingLeft: 30 }} />
             </div>
-            {pessoas.filter((p) => !busca || semAcento(p.nome).includes(semAcento(busca))).map((p) => (
-              <div key={p.id}>
-                <LinhaPessoa p={p} dia={diaSel} turno={atual.turnos.find((t) => t.p.id === p.id)}
-                  ajustes={ajustes} cal={cal} prev={prev} presencas={presencas} editavel={editavel && !ocupado}
-                  semDoc={pendenciasDe(p).length > 0} onCompletar={() => setCompletarId(completarId === p.id ? null : p.id)}
-                  gravarPrevisao={gravarPrevisao} tirarPrevisao={tirarPrevisao} gravarJornada={gravarJornada} mudarHorario={mudarHorario} />
-                {completarId === p.id && <CompletarCadastro p={p} aoMudar={carregar} setErro={setErro} fechar={() => setCompletarId(null)} />}
-              </div>
-            ))}
+            {gruposPorSetor(pessoas.filter((p) => !busca || semAcento(p.nome).includes(semAcento(busca))), atual.turnos).map((g) => {
+              const hoje = g.itens.filter((x) => x.turno);
+              const somaMin = hoje.reduce((s, x) => s + (x.turno.semHorario ? 0 : (x.turno.trabalhado || 0)), 0);
+              const vazio = hoje.length === 0;
+              return (
+                <div key={g.chave}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 14, padding: "7px 10px", background: "#F6F1E7", borderRadius: 8 }}>
+                    <b style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.5, color: vazio && g.chave !== "sem" ? "#A32D2D" : "#22231F" }}>{g.titulo}</b>
+                    <span style={{ fontSize: 11.5, color: "#5F5E5A" }}>{vazio ? "ninguém hoje" : `${hoje.length} hoje`}</span>
+                    <span style={{ marginLeft: "auto", fontSize: 12, fontWeight: 800 }}>{somaMin > 0 ? horas(somaMin) : "—"}</span>
+                  </div>
+                  {g.itens.map(({ p, turno }) => (
+                    <div key={p.id}>
+                      <LinhaPessoa p={p} dia={diaSel} turno={turno}
+                        ajustes={ajustes} cal={cal} prev={prev} presencas={presencas} editavel={editavel && !ocupado}
+                        semDoc={pendenciasDe(p).length > 0} onCompletar={() => setCompletarId(completarId === p.id ? null : p.id)}
+                        gravarPrevisao={gravarPrevisao} tirarPrevisao={tirarPrevisao} gravarJornada={gravarJornada} mudarHorario={mudarHorario} />
+                      {completarId === p.id && <CompletarCadastro p={p} aoMudar={carregar} setErro={setErro} fechar={() => setCompletarId(null)} />}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+            {busca && pessoas.every((p) => !semAcento(p.nome).includes(semAcento(busca))) && <div style={{ ...pequeno, padding: "8px 0" }}>Ninguém da equipe ativa com esse nome.</div>}
 
             {/* Outras pessoas: quem está fora da equipe ativa */}
             {inativos.length > 0 && (() => {
@@ -869,7 +915,8 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
           <b>{p.nome}</b>
           {semDoc && onCompletar && <button onClick={onCompletar} style={{ ...btn, padding: "2px 8px", fontSize: 11 }}>Completar cadastro</button>}
           {daJornada && plano?.folga && !plano.fechado && <span style={{ ...pill, background: "#E8E2D2", color: "#5F5E5A", fontSize: 9.5 }}>folga na Jornada</span>}
-          <span style={pequeno}>{PAPEL_LABEL[turno?.papel || p.papel] || p.papel} · {VINCULO[p.tipo_contrato] || p.tipo_contrato}{daJornada ? " · horário da Jornada" : ""}</span>
+          {turno?.papel && p.papel && turno.papel !== p.papel && <span style={{ ...pill, background: "#E6F0FA", color: "#185FA5", fontSize: 9.5 }}>cadastro: {PAPEL_LABEL[p.papel] || p.papel}</span>}
+          <span style={pequeno}>{PAPEL_LABEL[turno?.papel || p.papel] || p.papel || "sem setor no cadastro"} ·{VINCULO[p.tipo_contrato] || p.tipo_contrato}{daJornada ? " · horário da Jornada" : ""}</span>
           {turno && !turno.semHorario && <span style={{ marginLeft: "auto", fontWeight: 700, color: corHoras }}>{horas(turno.trabalhado)}</span>}
         </div>
         {marcado && h && (
