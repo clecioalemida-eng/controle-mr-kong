@@ -18,9 +18,15 @@
 //   3. Soltos — sem compra e sem ficha: excluir ou manter
 //   4. Entrou como "não é insumo" — ligar a um produto (só vale para as
 //      próximas notas; as já confirmadas não voltam ao estoque)
+//
+// Desfazer: cada ação guarda, antes de gravar, o que precisa para voltar
+// (o cadastro inteiro antes de excluir, o tipo antigo, o nome antigo…).
+// A barra no rodapé mostra a última, e "ver últimas" lista as feitas
+// desde que a tela abriu. Recarregar a página esquece a lista. Juntar
+// fica de fora: espalha compras e fichas, e voltar exige migração própria.
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { Loader2, AlertTriangle, CheckCircle2, Pencil } from "lucide-react";
+import React, { useState, useEffect, useCallback, useMemo, useContext, createContext } from "react";
+import { Loader2, AlertTriangle, CheckCircle2, Pencil, Undo2, X } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { parecenca, chaveNome, parecidos } from "../lib/insumoParecido";
 import { TIPOS_INSUMO, EscolherTipo, esquecerInsumos, useParecidos, AvisoParecidos } from "./AvisoParecidos";
@@ -28,6 +34,17 @@ import { buscarCentrosDespesa, CENTROS_DESPESA_PADRAO, AJUDA_CENTRO } from "../l
 import NovoCentro from "./NovoCentro";
 
 const ESCURO = "#22231F", CINZA = "#8A8778";
+
+// registrar(texto, desfazer) — quem está dentro da tela anota a ação feita
+const Historico = createContext({ registrar: () => {} });
+
+function horaAgora() { return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
+
+// apagar uma decisão de cadastro_decisoes = o item volta para a fila
+async function apagarDecisao(chave) {
+  const { error } = await supabase.from("cadastro_decisoes").delete().eq("chave", chave);
+  if (error) throw error;
+}
 
 function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 function dataBR(d) { if (!d) return ""; const [y, m, dd] = String(d).slice(0, 10).split("-"); return `${dd}/${m}/${y.slice(2)}`; }
@@ -46,6 +63,14 @@ export default function ArrumarCadastro({ irPara }) {
   // "Ficar com…" não junta direto: abre a confirmação na linha (juntar
   // apaga um dos cadastros e não tem desfazer).
   const [confirmar, setConfirmar] = useState(null); // { chave, origem, destino }
+  // ações feitas desde que a tela abriu, a mais nova primeiro
+  const [historico, setHistorico] = useState([]); // [{ id, texto, hora, desfazer? }]
+  const [barraFechada, setBarraFechada] = useState(false);
+  const [verUltimas, setVerUltimas] = useState(false);
+  const registrar = useCallback((texto, desfazer) => {
+    setHistorico((h) => [{ id: `${Date.now()}-${Math.random()}`, texto, hora: horaAgora(), desfazer }, ...h].slice(0, 30));
+    setBarraFechada(false);
+  }, []);
   useEffect(() => { buscarCentrosDespesa().then(setCentros); }, []);
 
   const carregar = useCallback(async () => {
@@ -67,9 +92,24 @@ export default function ArrumarCadastro({ irPara }) {
   // "Não é estoque" → despesa do centro escolhido (ou do recém-criado)
   const marcarDespesa = (i, c) => agir(i.id, async () => {
     setMenuAberto(null);
+    // antes: o tipo e o centro do cadastro, e os nomes que já eram "não é insumo"
+    const { data: antes } = await supabase.from("insumos").select("tipo, despesa_centro").eq("id", i.id).single();
+    const { data: nomesAntes } = await supabase.from("nomes_nao_insumo").select("nome_variante");
+    const jaEram = new Set((nomesAntes || []).map((x) => String(x.nome_variante).toLowerCase()));
     const { error } = await supabase.rpc("marcar_como_despesa", { p_insumo: i.id, p_centro: c.valor });
     if (error) throw new Error(/does not exist|schema cache|Could not find|check constraint|violates/i.test(error.message || "") ? "Falta rodar a migração 200 no Supabase." : error.message);
+    const { data: nomesDepois } = await supabase.from("nomes_nao_insumo").select("nome_variante");
+    const novos = (nomesDepois || []).map((x) => x.nome_variante).filter((n) => !jaEram.has(String(n).toLowerCase()));
     setAviso(`"${i.nome}" virou despesa de ${c.rotulo}: as próximas notas com esse nome entram assim, sem estoque.`);
+    registrar(`${i.nome} virou despesa de ${c.rotulo}`, async () => {
+      const { error: e1 } = await supabase.from("insumos")
+        .update({ tipo: antes?.tipo ?? null, despesa_centro: antes?.despesa_centro ?? null }).eq("id", i.id);
+      if (e1) throw e1;
+      if (novos.length) {
+        const { error: e2 } = await supabase.from("nomes_nao_insumo").delete().in("nome_variante", novos);
+        if (e2) throw e2;
+      }
+    });
   });
   const agir = async (id, fn) => {
     setOcupado(id); setErro(""); setAviso(""); setNaLinha(null);
@@ -86,12 +126,52 @@ export default function ArrumarCadastro({ irPara }) {
     await carregar();
     setOcupado(null);
   };
+  // volta uma ação da lista; se der certo, ela sai da lista
+  const desfazer = (item) => agir(`desfazer:${item.id}`, async () => {
+    await item.desfazer();
+    setHistorico((h) => h.filter((x) => x.id !== item.id));
+    setAviso(`Desfeito: ${item.texto}.`);
+  });
   const Resposta = ({ id }) => (naLinha && naLinha.id === id && naLinha.erro ? (
     <div style={{ width: "100%", fontSize: 12, color: "#A32D2D", background: "#FCEBEB", border: "1px solid #F7C1C1", borderRadius: 8, padding: "6px 9px", marginTop: 6 }}>
       Não foi: {naLinha.erro}
     </div>
   ) : null);
   const rotulo = (id, texto, fazendo) => (ocupado === id ? fazendo : texto);
+
+  const naoSao = (p) => agir(p.chave, async () => {
+    await decidir(p.chave, "diferentes");
+    registrar(`${p.a.nome} e ${p.b.nome} marcados como diferentes`, () => apagarDecisao(p.chave));
+  });
+  const mudarTipo = (i, t) => agir(i.id, async () => {
+    const antigo = i.tipo ?? null;
+    const { error } = await supabase.from("insumos").update({ tipo: t }).eq("id", i.id);
+    if (error) throw error;
+    const nomeTipo = (TIPOS_INSUMO.find((x) => x.valor === t) || {}).rotulo || t;
+    registrar(`${i.nome} virou ${nomeTipo}`, async () => {
+      const { error: e } = await supabase.from("insumos").update({ tipo: antigo }).eq("id", i.id);
+      if (e) throw e;
+    });
+  });
+  // excluir: guarda o cadastro inteiro, os apelidos e as embalagens para recriar igual
+  const excluir = (i) => agir(i.id, async () => {
+    const { data: linha_, error: e0 } = await supabase.from("insumos").select("*").eq("id", i.id).single();
+    if (e0) throw e0;
+    const { data: apelidos } = await supabase.from("insumo_sinonimos").select("*").eq("insumo_id", i.id);
+    const { data: embs } = await supabase.from("insumo_embalagens").select("*").eq("insumo_id", i.id);
+    const { error } = await supabase.from("insumos").delete().eq("id", i.id);
+    if (error) throw new Error(error.message);
+    registrar(`${i.nome} foi excluído`, async () => {
+      const { error: e1 } = await supabase.from("insumos").insert(linha_);
+      if (e1) throw e1;
+      if (apelidos?.length) await supabase.from("insumo_sinonimos").insert(apelidos);
+      if (embs?.length) await supabase.from("insumo_embalagens").insert(embs);
+    });
+  });
+  const manter = (i) => agir(i.id, async () => {
+    await decidir(`solto:${i.id}`, "manter");
+    registrar(`${i.nome} marcado "manter"`, () => apagarDecisao(`solto:${i.id}`));
+  });
 
   const grupos = useMemo(() => {
     if (!dados) return null;
@@ -135,8 +215,10 @@ export default function ArrumarCadastro({ irPara }) {
   if (!grupos) return <div style={{ fontSize: 13, color: CINZA, display: "flex", gap: 6, alignItems: "center" }}><Loader2 size={14} /> Lendo o cadastro…</div>;
 
   const g = grupos;
+  const ultima = historico[0];
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <Historico.Provider value={{ registrar }}>
+    <div style={{ display: "grid", gap: 12, paddingBottom: historico.length && !barraFechada ? 70 : 0 }}>
       <div style={card}>
         <div style={titulo}>Cada produto existe uma vez, e todo produto tem para onde ir</div>
         <div style={explica}>
@@ -178,12 +260,12 @@ export default function ArrumarCadastro({ irPara }) {
                   </button>
                 ))}
                 <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado}
-                  onClick={() => { setConfirmar(null); agir(p.chave, () => decidir(p.chave, "diferentes")); }}>Não são</button>
+                  onClick={() => { setConfirmar(null); naoSao(p); }}>Não são</button>
               </div>
               {confirmar?.chave === p.chave && (
                 <ConfirmarJuntar origem={confirmar.origem} destino={confirmar.destino} ocupado={!!ocupado}
                   onCancelar={() => setConfirmar(null)}
-                  onNaoSao={() => { setConfirmar(null); agir(p.chave, () => decidir(p.chave, "diferentes")); }}
+                  onNaoSao={() => { setConfirmar(null); naoSao(p); }}
                   onJuntar={() => {
                     const { origem, destino } = confirmar;
                     setConfirmar(null);
@@ -191,6 +273,7 @@ export default function ArrumarCadastro({ irPara }) {
                       const { error } = await supabase.rpc("juntar_e_lembrar", { p_origem: origem.id, p_destino: destino.id });
                       if (error) throw error;
                       setAviso(`"${origem.nome}" foi juntado em "${destino.nome}".`);
+                      registrar(`${origem.nome} foi juntado em ${destino.nome}`, null);
                     });
                   }} />
               )}
@@ -215,10 +298,7 @@ export default function ArrumarCadastro({ irPara }) {
               sub={`última ${dataBR(i.ultima_compra)}${i.ultimo_preco ? ` · ${brl(i.ultimo_preco)}/${i.unidade}` : ""}`} />
             {ocupado === i.id ? <span style={{ fontSize: 12, color: CINZA }}>Gravando…</span> : (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <EscolherTipo compacto valor={i.tipo} onMudar={(t) => !ocupado && agir(i.id, async () => {
-                  const { error } = await supabase.from("insumos").update({ tipo: t }).eq("id", i.id);
-                  if (error) throw error;
-                })} />
+                <EscolherTipo compacto valor={i.tipo} onMudar={(t) => !ocupado && mudarTipo(i, t)} />
                 <button disabled={!!ocupado} onClick={() => setMenuAberto(menuAberto === i.id ? null : i.id)}
                   style={estilo({ ...btnTipoDespesa, ...(menuAberto === i.id ? { borderStyle: "solid", borderColor: ESCURO } : {}) }, !!ocupado)}>
                   Não é estoque {menuAberto === i.id ? "▴" : "▾"}
@@ -264,11 +344,8 @@ export default function ArrumarCadastro({ irPara }) {
         {g.soltos.slice(0, 40).map((i) => (
           <div key={i.id} style={linha}>
             <NomeEditavel i={i} ocupado={!!ocupado} agir={agir} setAviso={setAviso} />
-            <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado} onClick={() => agir(i.id, async () => {
-              const { error } = await supabase.from("insumos").delete().eq("id", i.id);
-              if (error) throw new Error(error.message);
-            })}>{rotulo(i.id, "Excluir", "Aguarde…")}</button>
-            <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado} onClick={() => agir(i.id, () => decidir(`solto:${i.id}`, "manter"))}>Manter</button>
+            <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado} onClick={() => excluir(i)}>{rotulo(i.id, "Excluir", "Aguarde…")}</button>
+            <button style={estilo(btnClaro, !!ocupado)} disabled={!!ocupado} onClick={() => manter(i)}>Manter</button>
             <Resposta id={i.id} />
           </div>
         ))}
@@ -286,22 +363,80 @@ export default function ArrumarCadastro({ irPara }) {
         {g.naoInsumo.slice(0, 40).map((n) => (
           <LinhaNaoInsumo key={n.nome} n={n} insumos={g.ins} ocupado={!!ocupado} resposta={<Resposta id={n.nome} />}
             onLigar={(insumo, criarTipo) => agir(n.nome, async () => {
-              let alvo = insumo;
+              let alvo = insumo, criado = false;
               if (!alvo) {
                 const { data, error } = await supabase.from("insumos").insert({ nome: n.nome.trim(), unidade: "un", tipo: criarTipo }).select().single();
                 if (error) throw error;
-                alvo = data;
+                alvo = data; criado = true;
               }
               const { error: e1 } = await supabase.from("insumo_sinonimos").insert({ nome_variante: n.nome, insumo_id: alvo.id });
               if (e1 && e1.code !== "23505") throw e1;
+              const apelidoNovo = !e1;
+              const { data: regras } = await supabase.from("nomes_nao_insumo").select("*").ilike("nome_variante", n.nome);
               await supabase.from("nomes_nao_insumo").delete().ilike("nome_variante", n.nome);
-              await decidir(`nao:${chaveNome(n.nome)}`, "ligado");
+              const chave = `nao:${chaveNome(n.nome)}`;
+              await decidir(chave, "ligado");
               setAviso(`As próximas notas com "${n.nome}" entram como "${alvo.nome}".`);
+              registrar(`${n.nome} ligado a ${alvo.nome}`, async () => {
+                await apagarDecisao(chave);
+                if (regras?.length) {
+                  const { error: e2 } = await supabase.from("nomes_nao_insumo").insert(regras);
+                  if (e2 && e2.code !== "23505") throw e2;
+                }
+                if (apelidoNovo) await supabase.from("insumo_sinonimos").delete().eq("insumo_id", alvo.id).eq("nome_variante", n.nome);
+                if (criado) {
+                  const { error: e3 } = await supabase.from("insumos").delete().eq("id", alvo.id);
+                  if (e3) throw e3;
+                }
+              });
             })}
-            onDespesa={() => agir(n.nome, () => decidir(`nao:${chaveNome(n.nome)}`, "despesa"))} />
+            onDespesa={() => agir(n.nome, async () => {
+              const chave = `nao:${chaveNome(n.nome)}`;
+              await decidir(chave, "despesa");
+              registrar(`${n.nome} ficou como despesa`, () => apagarDecisao(chave));
+            })} />
         ))}
       </div>
+
+      {/* barra do desfazer: a última ação, e a lista das feitas desde que a tela abriu */}
+      {ultima && !barraFechada && (
+        <div style={{ position: "fixed", left: 12, right: 12, bottom: 12, zIndex: 50, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+          <div style={{ width: "min(720px, 100%)", background: ESCURO, color: "#F3EFE3", borderRadius: 12, padding: "10px 14px", pointerEvents: "auto", boxShadow: "0 6px 20px rgba(0,0,0,.18)" }}>
+            {verUltimas && (
+              <div style={{ maxHeight: "45vh", overflowY: "auto", marginBottom: 8, borderBottom: "1px solid #3A3B35", paddingBottom: 6 }}>
+                <div style={{ fontSize: 12, color: "#B9B4A3", marginBottom: 4 }}>Últimas mudanças nesta tela ({historico.length})</div>
+                {historico.map((h) => (
+                  <div key={h.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "6px 0", borderTop: "1px solid #33342F", fontSize: 12.5 }}>
+                    <span style={{ flex: 1 }}>{h.texto} <span style={{ color: "#8F8A7A" }}>· {h.hora}</span></span>
+                    {h.desfazer
+                      ? <button disabled={!!ocupado} onClick={() => desfazer(h)} style={estilo(btnBarra, !!ocupado)}>{ocupado === `desfazer:${h.id}` ? "Desfazendo…" : "Desfazer"}</button>
+                      : <span style={{ fontSize: 11.5, color: "#8F8A7A" }}>juntar não tem desfazer</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+              <span style={{ flex: 1, minWidth: 160, display: "flex", gap: 6, alignItems: "center" }}>
+                <CheckCircle2 size={15} style={{ flexShrink: 0 }} /> {ultima.texto}
+              </span>
+              {ultima.desfazer && (
+                <button disabled={!!ocupado} onClick={() => desfazer(ultima)} style={estilo(btnBarra, !!ocupado)}>
+                  <Undo2 size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
+                  {ocupado === `desfazer:${ultima.id}` ? "Desfazendo…" : "Desfazer"}
+                </button>
+              )}
+              <button onClick={() => setVerUltimas(!verUltimas)} style={{ border: "none", background: "none", color: "#D8D3C2", fontSize: 12, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>
+                {verUltimas ? "esconder" : `ver últimas (${historico.length})`}
+              </button>
+              <button title="Fechar" onClick={() => { setBarraFechada(true); setVerUltimas(false); }} style={{ border: "none", background: "none", color: "#B9B4A3", cursor: "pointer", padding: 2, display: "inline-flex" }}>
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+    </Historico.Provider>
   );
 }
 
@@ -384,6 +519,7 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
   const [origens, setOrigens] = useState(null);
   const mudou = novo.trim() && chaveNome(novo) !== chaveNome(i.nome);
   const lista = useParecidos(editando && mudou ? novo : "", { excluir: i.id });
+  const { registrar } = useContext(Historico);
 
   const buscarOrigens = async () => {
     if (origens) return origens;
@@ -418,8 +554,15 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
     }
     const { error: e2 } = await supabase.from("insumo_sinonimos").insert({ nome_variante: i.nome, insumo_id: i.id });
     if (e2 && e2.code !== "23505") throw e2;
-    setAviso(`"${i.nome}" agora se chama "${nome}". O nome antigo virou apelido para as próximas notas.`);
+    const antigo = i.nome, apelidoNovo = !e2;
+    setAviso(`"${antigo}" agora se chama "${nome}". O nome antigo virou apelido para as próximas notas.`);
     setEditando(false);
+    registrar(`${antigo} agora se chama ${nome}`, async () => {
+      // o apelido sai antes: ele tem o mesmo texto do nome que volta
+      if (apelidoNovo) await supabase.from("insumo_sinonimos").delete().eq("insumo_id", i.id).eq("nome_variante", antigo);
+      const { error: e3 } = await supabase.from("insumos").update({ nome: antigo }).eq("id", i.id);
+      if (e3) throw e3;
+    });
   });
   const [alvoJuntar, setAlvoJuntar] = useState(null); // confirmação do "Juntar com este"
   const juntar = (alvo) => agir(i.id, async () => {
@@ -428,6 +571,7 @@ function NomeEditavel({ i, sub, ocupado, agir, setAviso }) {
     if (error) throw error;
     setAviso(`"${i.nome}" foi juntado em "${alvo.nome}".`);
     setEditando(false);
+    registrar(`${i.nome} foi juntado em ${alvo.nome}`, null);
   });
 
   return (
@@ -543,6 +687,7 @@ const aviso_ = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px so
 const btnBase = { borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
 const btnEscuro = { ...btnBase, background: ESCURO, color: "#F3EFE3", border: "1px solid #22231F" };
 const btnClaro = { ...btnBase, background: "#FFFFFF", color: ESCURO, border: "1px solid #E8E2D2" };
+const btnBarra = { ...btnBase, background: "#F3EFE3", color: ESCURO, border: "1px solid #F3EFE3" };
 const btnTipoDespesa = { border: "1px dashed #C9C2AE", borderRadius: 999, padding: "5px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", background: "#FBF8F1", color: "#55534A" };
 // botão travado tem que PARECER travado
 function estilo(base, travado) { return travado ? { ...base, opacity: 0.4, cursor: "not-allowed" } : base; }
