@@ -83,7 +83,8 @@ function turnosDoDia(dia, pessoas, prev, ajustes, cal) {
       const plano = planoDoDia(p, dia, ajustes, cal);
       if (plano.folga || !plano.conta) return;
       const c = plano.conta;
-      lista.push({ p, papel: p.papel, origem: "jornada", e: c.e, s: c.s, i1: c.i1, i2: c.i2, trabalhado: c.trabalhado, intervalo: c.intervalo,
+      // Função hoje do registrado fica na própria linha da Jornada (migração 225).
+      lista.push({ p, papel: plano.ajuste?.papel_no_dia || p.papel, origem: "jornada", e: c.e, s: c.s, i1: c.i1, i2: c.i2, trabalhado: c.trabalhado, intervalo: c.intervalo,
         horario: plano.horario });
       return;
     }
@@ -341,13 +342,13 @@ export default function PrevisaoEscala() {
     const atualLinha = ajustes[`${p.id}|${dia}`] || {};
     const linha = { ...atualLinha, pessoa_id: p.id, dia, atualizado_em: new Date().toISOString(), ...campos };
     delete linha.id;
-    const vazio = !linha.folga && !linha.entrada && !linha.saida && !linha.intervalo_inicio && !linha.intervalo_fim;
+    const vazio = !linha.folga && !linha.entrada && !linha.saida && !linha.intervalo_inicio && !linha.intervalo_fim && !linha.papel_no_dia;
     const { error } = vazio
       ? await supabase.from("escala_jornada").delete().eq("pessoa_id", p.id).eq("dia", dia)
       : await supabase.from("escala_jornada").upsert(linha, { onConflict: "pessoa_id,dia" });
     if (!error) await voltarParaRascunho(dia);
     setOcupado(false);
-    if (error) { setErro(error.message); return false; }
+    if (error) { setErro(/papel_no_dia/.test(error.message) ? "Falta rodar a migração 225 no Supabase." : error.message); return false; }
     await carregar();
     return true;
   };
@@ -658,7 +659,7 @@ export default function PrevisaoEscala() {
                   : <NovaPessoa dia={diaSel} buscaInicial={busca} gravarPrevisao={gravarPrevisao} aoMudar={carregar} setErro={setErro} fechar={() => setNovaAberta(false)} />}
               </div>
             )}
-            <div style={{ ...pequeno, marginTop: 8 }}>Registrado com horário na Jornada: folga e horário vêm de lá (e mudar aqui grava lá). Os demais: marque, ponha o horário e a função do dia. Horas sem o intervalo.</div>
+            <div style={{ ...pequeno, marginTop: 8 }}>Registrado com horário na Jornada: folga e horário vêm de lá (e mudar aqui grava lá). Os demais: marque e ponha o horário. "Função hoje" (todos) vale só para a noite; o cargo do cadastro não muda. Horas sem o intervalo.</div>
           </div>
         </>
       )}
@@ -901,7 +902,12 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
     });
   };
   const salvarHorario = () => { if (h && turno) mudarHorario(turno, dia, h); else if (h) gravarPrevisao(p, dia, h); };
-  const mudarPapel = (papel) => gravarPrevisao(p, dia, { papel_no_dia: papel || null });
+  // Função só desta noite. O cargo do cadastro não muda. Registrado grava
+  // na linha da Jornada do dia; os demais, na previsão.
+  const papelHoje = (daJornada ? plano?.ajuste?.papel_no_dia : linha?.papel_no_dia) || "";
+  const mudarPapel = (papel) => (daJornada
+    ? gravarJornada(p, dia, { papel_no_dia: papel || null })
+    : gravarPrevisao(p, dia, { papel_no_dia: papel || null }));
 
   // Sem cor de alerta: a conferência de lei (8 h, intervalo) fica na
   // Escala do dia, com os administradores.
@@ -925,15 +931,13 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
             <Hora rot="Intervalo de" v={h.intervalo_inicio} on={(v) => setH({ ...h, intervalo_inicio: v })} dis={!editavel} />
             <Hora rot="até" v={h.intervalo_fim} on={(v) => setH({ ...h, intervalo_fim: v })} dis={!editavel} />
             <Hora rot="Saída" v={h.saida} on={(v) => setH({ ...h, saida: v })} dis={!editavel} />
-            {!daJornada && (
-              <div>
-                <div style={pequeno}>Função hoje</div>
-                <select disabled={!editavel} value={linha?.papel_no_dia || ""} onChange={(e) => mudarPapel(e.target.value)} style={{ ...inp, padding: "5px 6px" }}>
-                  <option value="">{PAPEL_LABEL[p.papel] || p.papel} (cadastro)</option>
-                  {PAPEIS.filter((x) => x !== p.papel).map((x) => <option key={x} value={x}>{PAPEL_LABEL[x]}</option>)}
-                </select>
-              </div>
-            )}
+            <div>
+              <div style={pequeno}>Função hoje</div>
+              <select disabled={!editavel} value={papelHoje} onChange={(e) => mudarPapel(e.target.value)} style={{ ...inp, padding: "5px 6px" }}>
+                <option value="">{PAPEL_LABEL[p.papel] || p.papel || "sem setor"} (cadastro)</option>
+                {PAPEIS.filter((x) => x !== p.papel).map((x) => <option key={x} value={x}>{PAPEL_LABEL[x]}</option>)}
+              </select>
+            </div>
             {editavel && <button onClick={salvarHorario} style={{ ...btn, padding: "5px 10px", fontSize: 12 }}>Salvar horário</button>}
           </div>
         )}
