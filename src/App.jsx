@@ -11,7 +11,6 @@ import Comercial from "./modules/Comercial";
 import Sac from "./modules/Sac";
 import SupplyChain from "./modules/SupplyChain";
 import Permissoes from "./modules/Permissoes";
-import DashboardModulo from "./modules/DashboardModulo";
 import GenteGestao from "./modules/GenteGestao";
 import Desempenho from "./modules/Desempenho";
 import Crm from "./modules/Crm";
@@ -20,9 +19,16 @@ import Crm from "./modules/Crm";
 // linha na tabela `modulos` (ver supabase/002_auth_e_modulos.sql) com a
 // mesma `chave`, adicione a entrada aqui E a chave em src/lib/permissoes.js
 // (é o catálogo de lá que faz o módulo aparecer na matriz de permissões).
+// O endereço antigo #dashboard (e o card, se ainda existir para algum
+// cargo) abre o Comercial já na aba "Previsão e custos", com a moldura e a
+// letra do painel. Antes ele abria o Dashboard solto, largo e sem fonte.
+function DashboardNoComercial(props) {
+  return <Comercial {...props} abaInicial={props.abaInicial || "custos"} />;
+}
+
 const COMPONENTES_MODULO = {
   checklist: ChecklistOperacional,
-  dashboard: DashboardModulo,
+  dashboard: DashboardNoComercial,
   gente: GenteGestao,
   financeiro: Financeiro,
   marketing: Marketing,
