@@ -1,5 +1,8 @@
 // ===== DashboardModulo.jsx =====
-// (é ESTE que o App.jsx importa; o Dashboard.jsx do repositório não é usado)
+// Mora dentro do Comercial, em três abas: "Previsão e custos", "Produtos"
+// e "Operação" (prop `secao`). O endereço antigo #dashboard abre o
+// Comercial já em "Previsão e custos" (ver App.jsx).
+// O Dashboard.jsx do repositório não é usado.
 import React, { useState, useRef } from "react";
 import { AlertTriangle, Loader2, RefreshCw, TrendingUp, TrendingDown, Trophy, Layers } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
@@ -158,7 +161,7 @@ function variacao(atual, anterior) {
 // Edge Function `sincronizar-vendas-diarias` — que roda sozinha todo dia
 // às 4h via pg_cron. NÃO chama mais o CardápioWeb ao vivo: 90 dias de
 // histórico estouravam o limite de 5 consultas/minuto.
-export default function Dashboard() {
+export default function Dashboard({ secao = "custos" }) {
   const [LINHAS_PRODUTO, lembrarLinha] = useLinhasProduto();
   const [carregando, setCarregando] = useState(true);
   const [recalculando, setRecalculando] = useState(false);
@@ -170,16 +173,15 @@ export default function Dashboard() {
   const [progresso, setProgresso] = useState(null); // { fatia, totalFatias, diasFeitos, totalDias, de, ate }
   const cancelarRef = useRef(false);
   const [periodo, setPeriodo] = useState("mes");   // mes | 30 | 7
-  // Aba do Dashboard: "vendas" (a tela de sempre) ou "operacao"
-  // (faturamento, canais, cancelamentos e checklists — PainelOperacao).
-  const [aba, setAba] = useState("vendas");
   const [produtos, setProdutos] = useState(null);  // linhas de desempenho_produtos
   // Cadastro de pratos, só pra conseguir gravar a linha daqui. O
   // desempenho_produtos devolve o NOME do prato, não o id — então o
   // casamento é por nome, que é de onde o nome veio.
   const [pratosCadastro, setPratosCadastro] = useState([]);
 
-  const [abrirSemLinha, setAbrirSemLinha] = useState(false);
+  // A lista da "Sem linha definida" já abre aberta: é o quadro do topo da
+  // aba Produtos, e quem chega nela quase sempre veio para preencher.
+  const [abrirSemLinha, setAbrirSemLinha] = useState(true);
   const [salvandoLinha, setSalvandoLinha] = useState(null);
   const [erroLinha, setErroLinha] = useState("");
   const [linhas, setLinhas] = useState(null);      // linhas de desempenho_linhas
@@ -737,16 +739,6 @@ export default function Dashboard() {
     [semLinhaDetalhe]
   );
 
-  // Pra que o aviso la de cima consiga levar a pessoa ate a fatia certa
-  // do quadro, em vez de so avisar e deixar ela procurando.
-  const refSemLinha = React.useRef(null);
-  const irParaSemLinha = () => {
-    setAbrirSemLinha(true);
-    setTimeout(() => {
-      refSemLinha.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 60);
-  };
-
   const salvarLinhaDoProduto = async (item, linha) => {
     if (!item.pratoId || !linha) return;
     setSalvandoLinha(item.produto);
@@ -799,7 +791,6 @@ export default function Dashboard() {
   };
 
   const janela = janelas(periodo);
-  const semLinha = cobertura && Number(cobertura.pct_com_linha) < 70;
   const semPedidos = cobertura && Number(cobertura.dias_com_pedido) === 0;
   const faltando = cache?.faltando?.length || 0;
   const cacheVazio = !cache || cache.total === 0;
@@ -812,457 +803,264 @@ export default function Dashboard() {
     return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
-  const abas = (
-    <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-      {[["vendas", "Vendas"], ["operacao", "Operação"]].map(([k, rotulo]) => (
-        <button key={k} type="button" onClick={() => setAba(k)}
-          style={{ padding: "7px 16px", borderRadius: 99, fontSize: 13, cursor: "pointer",
-                   border: aba === k ? "1px solid #22231F" : "1px solid #E8E2D2",
-                   background: aba === k ? "#22231F" : "#FFFFFF", color: aba === k ? "#FFFFFF" : "#55534A",
-                   fontWeight: aba === k ? 700 : 400 }}>
-          {rotulo}
-        </button>
-      ))}
+  // ==================================================================
+  // Desenho
+  //
+  // Esta tela não tem mais moldura própria: ela mora dentro do Comercial,
+  // em três abas, e o Comercial diz qual parte mostrar (`secao`):
+  //   • "custos"   → Previsão e custos: entra, sai, sobra, margem, mês a mês
+  //   • "produtos" → linhas de produto, "Sem linha definida" e ranking
+  //   • "operacao" → o PainelOperacao, sem mudança
+  // O Comercial mantém o MESMO Dashboard montado entre as três abas: trocar
+  // de aba não recarrega nada e não interrompe a carga do histórico.
+  // ==================================================================
+  if (secao === "operacao") return <PainelOperacao />;
+
+  const corVar = (p) => (p == null ? "#8A8778" : p >= 0 ? "#2F8F5B" : "#C4432B");
+  const txtVar = (p, casas = 1) => (p == null ? "—" : `${p >= 0 ? "+" : "−"}${Math.abs(p).toFixed(casas).replace(".", ",")}%`);
+
+  // Carga do histórico em andamento: aparece nas duas abas, para ninguém
+  // achar que ela parou só porque trocou de aba.
+  const cartaoCarga = sincronizando && progresso && (
+    <div style={{ ...cardStyle, marginBottom: 14 }}>
+      <div style={labelStyle}>Carregando histórico</div>
+      <div style={{ fontSize: 14, fontWeight: 700, color: "#22231F" }}>Fatia {progresso.fatia} de {progresso.totalFatias}</div>
+      <div style={barraStyle}><div style={{ ...barraFillStyle, width: `${pct}%` }} /></div>
+      <div style={notaStyle}>
+        {progresso.diasFeitos} de {progresso.totalDias} dias · buscando {progresso.de} a {progresso.ate}
+      </div>
+      {progresso.esperando && (
+        <div style={{ ...notaStyle, color: "#7A6A1E", marginTop: 4 }}>
+          O CardápioWeb pediu pra esperar — aguardando pra tentar essa fatia de novo.
+        </div>
+      )}
+      <div style={{ ...notaStyle, marginTop: 6 }}>
+        Pausa de {PAUSA_ENTRE_FATIAS / 1000}s entre fatias, pra respeitar o limite de 5 consultas/min. Pode trocar de aba ou ir fazer outra coisa.
+      </div>
+      <button onClick={() => { cancelarRef.current = true; }} style={{ ...btnGhost, width: "100%", marginTop: 10 }}>Interromper</button>
     </div>
   );
-  if (aba === "operacao") return <div>{abas}<PainelOperacao /></div>;
 
-  return (
-    <div>
-      {abas}
-      {erro && <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erro}</div></div>}
+  const avisoErro = erro && (
+    <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erro}</div></div>
+  );
 
-      {/* Carga inicial em andamento */}
-      {sincronizando && progresso && (
-        <div style={{ ...cardStyle, marginBottom: 14 }}>
-          <div style={labelStyle}>Carregando histórico</div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: "#22231F" }}>Fatia {progresso.fatia} de {progresso.totalFatias}</div>
-          <div style={barraStyle}><div style={{ ...barraFillStyle, width: `${pct}%` }} /></div>
-          <div style={{ fontSize: 10, color: "#8A8778" }}>
-            {progresso.diasFeitos} de {progresso.totalDias} dias · buscando {progresso.de} a {progresso.ate}
-          </div>
-          {progresso.esperando && (
-            <div style={{ fontSize: 10, color: "#7A6A1E", marginTop: 4 }}>
-              O CardápioWeb pediu pra esperar — aguardando pra tentar essa fatia de novo.
+  const botaoAtualizar = !sincronizando && (
+    <button onClick={atualizar} disabled={recalculando} style={{ ...btnGhost, width: "100%", display: "flex", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 16 }}>
+      {recalculando ? <Loader2 size={14} /> : <RefreshCw size={14} />} Atualizar
+    </button>
+  );
+
+  // ------------------------------------------------------------------
+  // Aba "Produtos"
+  // ------------------------------------------------------------------
+  if (secao === "produtos") {
+    const linhasSemAFaltar = (linhas || []).filter((l) => !semLinhaDefinida(l.linha));
+    const fatiaSemLinha = (linhas || []).find((l) => semLinhaDefinida(l.linha));
+    return (
+      <div>
+        {cartaoCarga}
+        {avisoErro}
+
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+          <span style={{ fontSize: 12.5, color: "#5C5A4E", marginRight: 2 }}>Período</span>
+          {[["mes", "Mês atual"], ["30", "Últimos 30 dias"], ["7", "Últimos 7 dias"]].map(([k, rot]) => (
+            <button key={k} onClick={() => { setPeriodo(k); setVerTodos(false); }} style={chipStyle(periodo === k)}>{rot}</button>
+          ))}
+        </div>
+        <div style={{ ...notaStyle, marginBottom: 12 }}>{janela.titulo} contra {janela.comparado}.</div>
+
+        {carregando ? (
+          <div style={{ fontSize: 13, color: "#8A8778" }}>Carregando…</div>
+        ) : erroProdutos ? (
+          <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erroProdutos}</div></div>
+        ) : semPedidos ? (
+          <div style={avisoStyle}>
+            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div style={{ fontSize: 13 }}>
+              O detalhe dos pedidos desse período ainda não foi baixado. O faturamento total vem do resumo diário, que não sabe qual item foi vendido — por isso esta aba fica vazia.
             </div>
-          )}
-          <div style={{ fontSize: 10, color: "#8A8778", marginTop: 6 }}>
-            Pausa de {PAUSA_ENTRE_FATIAS / 1000}s entre fatias, pra respeitar o limite de 5 consultas/min. Pode deixar a aba aberta e ir fazer outra coisa.
           </div>
-          <button onClick={() => { cancelarRef.current = true; }} style={{ ...btnGhost, width: "100%", marginTop: 10 }}>Interromper</button>
-        </div>
-      )}
-
-      {/* Estado do histórico, numa faixa fina.
-          Antes isto abria a aba com um bloco amarelo inteiro e um botão
-          preto de largura total — ou seja, a primeira coisa que a pessoa
-          via era manutenção do sistema, não o faturamento. */}
-      {!carregando && !sincronizando && (
-        <div style={{
-          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-          background: (cacheVazio || cacheParcial) ? "#FBF3D9" : "#FFFFFF",
-          border: "1px solid " + ((cacheVazio || cacheParcial) ? "#E8D48A" : "#E8E2D2"),
-          borderRadius: 10, padding: "8px 12px", marginBottom: 14,
-        }}>
-          <span style={{ ...dotStyle, background: cacheVazio ? "#A32D2D" : cacheParcial ? "#C08A2E" : "#0F6E56" }} />
-          <div style={{ fontSize: 11.5, color: (cacheVazio || cacheParcial) ? "#7A6A1E" : "#8A8778", flex: 1, minWidth: 180 }}>
-            {cacheVazio
-              ? "Histórico de vendas ainda não carregado — sem ele a previsão não tem base."
-              : cacheParcial
-                ? `Faltam ${faltando} dias no histórico · a previsão funciona, mas fica menos confiável`
-                : `Histórico completo · ${cache.total} dias · atualizado ${dataHoraCurta(cache.atualizadoEm)}`}
-          </div>
-          {(cacheVazio || cacheParcial) && (
-            <button onClick={popularHistorico}
-              style={{ ...btnGhost, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>
-              <RefreshCw size={14} />
-              {cacheVazio ? "Carregar histórico" : "Continuar carga"}
-              <span style={{ color: "#8A8778", fontWeight: 500 }}>
-                · {Math.max(1, Math.round((faltando / TAMANHO_FATIA) * (PAUSA_ENTRE_FATIAS / 1000 + TAMANHO_FATIA * SEGUNDOS_POR_DIA) / 60))} min
-              </span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {carregando ? (
-        <div style={{ fontSize: 13, color: "#8A8778" }}>Carregando…</div>
-      ) : (
-        <>
-          {faturamento && custos && (
-            <>
-              {/* O dinheiro que JA ENTROU vem primeiro e vem grande.
-                  Antes o numero em destaque era a previsao, e o realizado
-                  ficava numa linha de 10px embaixo. Previsao e palpite —
-                  bom pra planejar, ruim pra abrir a tela e saber onde voce
-                  esta. O que aconteceu de verdade nao pode ser o rodape do
-                  que talvez aconteca. */}
-              <div style={{ ...cardStyle, marginBottom: 8, background: "#F6F1E7", borderColor: "#E3DCCA" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "baseline" }}>
-                  <div>
-                    <div style={labelStyle}>
-                      Faturamento de {faturamento.mesAtualLabel} até aqui
+        ) : (
+          <>
+            {/* ----------------------------------------------------------
+                "Sem linha definida" no topo da aba.
+                É aqui que se tira Coca Ls, X Salada de Frango e companhia
+                da fatia sem linha. Antes o botão morava no meio do quadro
+                de linhas, lá embaixo; agora é a primeira coisa da aba, e
+                o quadro some sozinho quando não sobra nenhum produto.
+                ---------------------------------------------------------- */}
+            {semLinhaDetalhe.length > 0 && (
+              <div style={{ ...cardStyle, border: "2px solid #E8D48A", background: "#FFFCF2", marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 800, color: "#22231F", display: "flex", alignItems: "center", gap: 6 }}>
+                      <AlertTriangle size={15} color="#C08A2E" /> {ROTULO_SEM_LINHA} · {semLinhaDetalhe.length} {semLinhaDetalhe.length === 1 ? "produto" : "produtos"}
                     </div>
-                    <div style={{ fontSize: 34, fontWeight: 800, color: "#22231F",
-                                  fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>
-                      {brl(faturamento.realizadoMes)}
-                    </div>
-                    <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2 }}>
-                      dia 1 ao dia {faturamento.diaDeCorte} · dinheiro que já entrou
+                    <div style={{ ...notaStyle, marginTop: 2 }}>
+                      {brl(semLinhaDetalhe.reduce((t, p) => t + p.valor_atual, 0))} no período sem linha
+                      {cobertura && cobertura.pct_com_linha != null ? ` · ${cobertura.pct_com_linha}% do faturamento já tem linha` : ""}
                     </div>
                   </div>
-                  {faturamento.meses.length > 0 && (() => {
-                    const m = faturamento.meses[0];
-                    const pct = m.ate > 0 ? ((faturamento.realizadoMes - m.ate) / m.ate) * 100 : null;
-                    return (
-                      <div style={{ textAlign: "right" }}>
-                        <div style={{ fontSize: 10.5, color: "#8A8778" }}>vs {m.label}, mesmos dias</div>
-                        <div style={{ fontSize: 17, fontWeight: 800,
-                                      color: pct == null ? "#8A8778" : pct >= 0 ? "#0F6E56" : "#A32D2D" }}>
-                          {pct == null ? "—" : `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`}
+                  <button onClick={() => setAbrirSemLinha((v) => !v)}
+                    style={{ ...btnGhost, background: abrirSemLinha ? "#FFFFFF" : "#22231F", color: abrirSemLinha ? "#22231F" : "#F3EFE3",
+                             border: abrirSemLinha ? "1px solid #E8E2D2" : "none", fontWeight: 700 }}>
+                    {abrirSemLinha ? "Esconder a lista" : `Definir a linha desses ${semLinhaDetalhe.length}`}
+                  </button>
+                </div>
+
+                {abrirSemLinha && (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={{ ...notaStyle, lineHeight: 1.5, marginBottom: 6 }}>
+                      Escolha a linha aqui mesmo — grava na hora e a lista encolhe na sua frente.
+                      Ordenados pelo que mais fatura: o primeiro é o que mais muda o resultado.
+                      {foraDoCadastro.length > 0 && (
+                        <> Os <b style={{ color: "#A32D2D" }}>{foraDoCadastro.length} em vermelho</b> o CardápioWeb manda sem código:
+                          aponte o prato que já existe no seu cadastro, e daí em diante toda venda com esse nome cai lá sozinha.</>
+                      )}
+                    </div>
+                    {erroLinha && <div style={{ fontSize: 12, color: "#A32D2D", padding: "6px 0" }}>{erroLinha}</div>}
+                    {semLinhaDetalhe.slice(0, 40).map((p, idx) => (
+                      <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+                                                    padding: "9px 0", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                        <div style={{ flex: 1, minWidth: 150 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: "#22231F", ...nomeStyle }}>{p.produto}</div>
+                          <div style={{ fontSize: 11.5, color: p.pratoId ? "#8A8778" : "#A32D2D", marginTop: 1 }}>
+                            {p.qtd_atual.toLocaleString("pt-BR")} un
+                            {p.pratoId ? "" : (p.sem_codigo ? " · vem sem código do CardápioWeb" : " · fora do cadastro de pratos")}
+                            {p.ensinado && " · casado por você"}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 10.5, color: "#8A8778", fontVariantNumeric: "tabular-nums" }}>
-                          {brl(m.ate)}
-                        </div>
+                        <span style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{brl(p.valor_atual)}</span>
+                        {p.pratoId ? (
+                          <SeletorLinha valor="" linhas={LINHAS_PRODUTO} onCriada={lembrarLinha}
+                            disabled={salvandoLinha === p.produto}
+                            vazio={salvandoLinha === p.produto ? "salvando…" : "Escolher linha…"}
+                            onEscolher={(l) => l && salvarLinhaDoProduto(p, l)}
+                            style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E8E2D2",
+                                     borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
+                                     color: "#22231F", minWidth: 160 }} />
+                        ) : (
+                          /* Item sem dono. O seletor lista os SEUS pratos,
+                             nao linhas: a pergunta aqui e "isso e qual prato
+                             seu?", e a resposta vale pra sempre. */
+                          <select defaultValue="" disabled={ensinando === p.produto}
+                            onChange={(e) => ensinarPrato(p, e.target.value)}
+                            style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E1C6C6",
+                                     borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
+                                     color: "#22231F", minWidth: 190 }}>
+                            <option value="">{ensinando === p.produto ? "gravando…" : "É qual prato meu?"}</option>
+                            {pratosOrdenados.map((pr) => (
+                              <option key={pr.id} value={pr.id}>{pr.nome}{pr.linha_produto ? ` · ${pr.linha_produto}` : ""}</option>
+                            ))}
+                          </select>
+                        )}
                       </div>
-                    );
-                  })()}
-                </div>
-              </div>
-
-              {/* Três cartões do mesmo tamanho, na ordem em que a conta
-                  acontece: entra, sai, sobra. */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
-                            gap: 10, marginBottom: 16 }}>
-                <div style={cardStyle}>
-                  <div style={labelStyle}>Faturamento previsto (mês)</div>
-                  <div style={valorMedio}>{brl(faturamento.totalMes)}</div>
-                  <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2 }}>
-                    Realizado {brl(faturamento.realizadoMes)} + previsto {brl(faturamento.previstoRestoMes)}
-                  </div>
-                </div>
-                <div style={cardStyle}>
-                  <div style={labelStyle}>Custos lançados (mês)</div>
-                  <div style={{ ...valorMedio, color: "#A32D2D" }}>{brl(custos.totalPrevisto)}</div>
-                  <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2 }}>
-                    Já lançado {brl(custos.totalJaLancado)}
-                  </div>
-                </div>
-                <div style={{ ...cardStyle, background: "#F6F1E7", borderColor: "#E3DCCA" }}>
-                  <div style={labelStyle}>Sobra prevista (entra − sai)</div>
-                  <div style={{ ...valorMedio, color: lucroPrevisto >= 0 ? "#0F6E56" : "#A32D2D" }}>
-                    {brl(lucroPrevisto)}
-                  </div>
-                  <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2 }}>
-                    só com o que já está lançado em contas
-                  </div>
-                </div>
-              </div>
-
-              {/* Esse número engana quando falta conta lançada: faturar 130
-                  mil e ter 14 mil de custo daria 89% de "lucro", que
-                  nenhuma hamburgueria tem. */}
-              {faturamento.totalMes > 0 && custos.totalPrevisto / faturamento.totalMes < 0.45 && (
-                <div style={{ ...avisoStyle, marginTop: -4 }}>
-                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
-                    A sobra acima está otimista: os custos lançados são só{" "}
-                    <b>{((custos.totalPrevisto / faturamento.totalMes) * 100).toFixed(0)}%</b> do faturamento previsto.
-                    Faltam contas do mês (pessoal, aluguel, energia, impostos, compras ainda não lançadas).
-                    O número que já desconta os ingredientes é a margem de contribuição, logo abaixo, e o
-                    resultado de verdade está no DRE.
-                  </div>
-                </div>
-              )}
-              {projecao && (
-                <div style={{ ...cardStyle, marginBottom: 16 }}>
-                  <div style={labelStyle}>Margem de contribuição projetada</div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#8A8778", padding: "3px 0" }}>
-                    <span>Faturamento previsto</span>
-                    <span style={{ color: "#22231F" }}>{brl(faturamento.totalMes)}</span>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#8A8778", padding: "3px 0" }}>
-                    <span>(–) Custo dos ingredientes</span>
-                    <span style={{ color: "#A32D2D" }}>{brl(projecao.cmvPrevisto)}</span>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0 2px", borderTop: "1px solid #F0EBDD", marginTop: 5 }}>
-                    <span style={{ fontSize: 14, fontWeight: 800, color: "#22231F" }}>Sobra pra pagar o resto</span>
-                    <span style={{ fontSize: 17, fontWeight: 800, color: "#0F6E56" }}>
-                      {brl(projecao.margem)}
-                      <span style={{ fontSize: 12, marginLeft: 6 }}>{projecao.margemPct.toFixed(1)}%</span>
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 10, color: "#8A8778", marginTop: 6, lineHeight: 1.6 }}>
-                    Os ingredientes comem <strong>{projecao.taxa.toFixed(1)}%</strong> da venda, pelo que suas fichas técnicas
-                    dizem sobre o que você realmente vendeu esse mês — não pela média do cardápio.
-                    Isso é <strong>margem de contribuição, não lucro</strong>: pessoal, aluguel, energia e imposto
-                    ainda saem daí, e estão no DRE.
-                  </div>
-                  {projecao.cobertura < 90 && (
-                    <div style={{ fontSize: 10.5, color: "#7A6A1E", background: "#FBF3D9", border: "1px solid #E8D48A", borderRadius: 8, padding: "8px 10px", marginTop: 8, lineHeight: 1.5 }}>
-                      Só {projecao.cobertura.toFixed(0)}% da venda do mês veio de prato com ficha cadastrada.
-                      Os {brl(projecao.semFicha)} restantes entram com custo zero, então a margem real é menor que essa.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div style={{ ...cardStyle, marginBottom: 16 }}>
-                <div style={labelStyle}>Previsão pro mês seguinte</div>
-                <div style={{ fontSize: 18, fontWeight: 700, color: "#22231F" }}>{brl(faturamento.previstoProxMes)}</div>
-                <div style={{ fontSize: 10, color: "#8A8778" }}>Baseado na média de dia útil ({brl(faturamento.mediaUtil)}) e fim de semana ({brl(faturamento.mediaFds)}) dos últimos 30 dias{faturamento.diasNaMedia < 30 ? ` — só ${faturamento.diasNaMedia} dias disponíveis no cache` : ""}</div>
-              </div>
-              {/* --------------------------------------------------------
-                  Mes a mes, nos mesmos dias
-
-                  A regra da tela e uma so: comparar periodo com periodo do
-                  MESMO tamanho. "Agosto ate o dia 20" contra "julho
-                  inteiro" nao e comparacao, e o calendario fingindo queda.
-                  -------------------------------------------------------- */}
-              {faturamento.meses.length > 0 && (
-                <>
-                  <div style={sectionLabel}>
-                    Mês a mês — do dia 1 ao dia {faturamento.diaDeCorte}
-                  </div>
-                  <div style={{ border: "1px solid #E8E2D2", borderRadius: 12, overflow: "hidden",
-                                background: "#FFFFFF", marginBottom: 16 }}>
-                    <div style={{ padding: "10px 14px", background: "#F6F1E7", borderBottom: "1px solid #E8E2D2",
-                                  display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-                      <span style={{ fontSize: 13, fontWeight: 800 }}>{faturamento.mesAtualLabel}</span>
-                      <span style={{ fontSize: 14, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>
-                        {brl(faturamento.realizadoMes)}
-                      </span>
-                    </div>
-                    {faturamento.meses.map((m, idx) => {
-                      const pct = m.ate > 0 ? ((faturamento.realizadoMes - m.ate) / m.ate) * 100 : null;
-                      const maior = Math.max(faturamento.realizadoMes,
-                                             ...faturamento.meses.map((x) => x.ate), 1);
-                      return (
-                        <div key={m.label} style={{ padding: "10px 14px",
-                                                    borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8,
-                                        fontSize: 13, color: "#22231F" }}>
-                            <span>{m.label}</span>
-                            <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{brl(m.ate)}</span>
-                          </div>
-                          <div style={barraShare}>
-                            <div style={{ ...barraShareFill, width: `${Math.min(100, (m.ate / maior) * 100)}%`,
-                                          background: "#B9B2A0" }} />
-                          </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8,
-                                        fontSize: 10, color: "#8A8778" }}>
-                            <span>
-                              {/* Sem isto a comparacao mente calada: dia 31
-                                  contra um mes de 30 sempre parece
-                                  crescimento de 3% que nao existe. */}
-                              {m.cortadoPorSerCurto
-                                ? `só tem ${m.diasComparados} dias — comparado 1 a ${m.diasComparados} dos dois lados`
-                                : m.diasComDado < m.diasComparados
-                                ? `${m.diasComDado} de ${m.diasComparados} dias no cache`
-                                : `mês fechado: ${brl(m.fechado)}`}
-                            </span>
-                            {pct != null
-                              ? <span style={{ color: pct >= 0 ? "#0F6E56" : "#A32D2D", fontWeight: 700 }}>
-                                  {pct >= 0 ? "+" : ""}{pct.toFixed(1)}%
-                                </span>
-                              : <span>sem base</span>}
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {faturamento.meses.length < 3 && (
-                      <div style={{ padding: "9px 14px", borderTop: "1px solid #F0EBDD",
-                                    fontSize: 10.5, color: "#8A8778", lineHeight: 1.5 }}>
-                        Aparecem {faturamento.meses.length} {faturamento.meses.length === 1 ? "mês" : "meses"} porque
-                        é o que existe de venda no cache. Vai completar três conforme o histórico crescer.
+                    ))}
+                    {semLinhaDetalhe.length > 40 && (
+                      <div style={{ ...notaStyle, paddingTop: 8, borderTop: "1px solid #F0EBDD" }}>
+                        Mostrando os 40 que mais faturam, de {semLinhaDetalhe.length}. Preencha esses e a lista se refaz com os próximos.
                       </div>
                     )}
                   </div>
-                </>
-              )}
-
-              {faturamento.semanas.length > 0 && (
-                <>
-                  <div style={sectionLabel}>Semana a semana — mês atual vs mês anterior</div>
-                  <div style={{ border: "1px solid #E8E2D2", borderRadius: 12, overflow: "hidden", background: "#FFFFFF", marginBottom: 16 }}>
-                    {faturamento.semanas.map((s, idx) => {
-                      const diferenca = s.anterior > 0 ? ((s.atual - s.anterior) / s.anterior) * 100 : null;
-                      return (
-                        <div key={s.label} style={{ padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "#22231F", marginBottom: 2 }}>
-                            <span>{s.label}</span>
-                            {diferenca != null && <span style={{ color: diferenca >= 0 ? "#0F6E56" : "#A32D2D", fontWeight: 700 }}>{diferenca >= 0 ? "+" : ""}{diferenca.toFixed(1)}%</span>}
-                          </div>
-                          <div style={{ fontSize: 11, color: "#8A8778" }}>Esse mês {brl(s.atual)} · Mês anterior {brl(s.anterior)}</div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-              {/* ---------------------------------------------------------
-                  Desempenho por linha e por produto
-                  --------------------------------------------------------- */}
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
-                <div style={{ ...sectionLabel, marginBottom: 0 }}>Desempenho por produto</div>
-                <select value={periodo} onChange={(e) => { setPeriodo(e.target.value); setVerTodos(false); }} style={selectPeriodo}>
-                  <option value="mes">Mês atual</option>
-                  <option value="30">Últimos 30 dias</option>
-                  <option value="7">Últimos 7 dias</option>
-                </select>
+                )}
               </div>
-              <div style={{ fontSize: 10, color: "#8A8778", marginBottom: 10 }}>
-                {janela.titulo} contra {janela.comparado}.
-              </div>
+            )}
 
-              {erroProdutos && (
-                <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erroProdutos}</div></div>
-              )}
-
-              {!erroProdutos && semPedidos && (
-                <div style={avisoStyle}>
-                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div style={{ fontSize: 13 }}>
-                    O detalhe dos pedidos desse período ainda não foi baixado. O faturamento total acima vem do resumo diário, que não sabe qual item foi vendido — por isso essa parte fica vazia.
-                  </div>
-                </div>
-              )}
-
-              {!erroProdutos && !semPedidos && semLinha && (
-                <div style={avisoStyle}>
-                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div style={{ fontSize: 13 }}>
-                    Só {cobertura.pct_com_linha}% do faturamento tem linha de produto definida — o resto cai
-                    em "Sem linha definida" e não aparece separado no quadro abaixo.
-                    {semLinhaDetalhe.length > 0 && (
-                      <div style={{ marginTop: 8 }}>
-                        <button onClick={irParaSemLinha}
-                          style={{ background: "#22231F", color: "#F3EFE3", border: "none", borderRadius: 8,
-                                   padding: "8px 13px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-                          Ver os {semLinhaDetalhe.length} produtos que faltam
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {!erroProdutos && ranking && (
-                <>
-                  {/* por linha de produto */}
-                  {linhas && linhas.length > 0 && (
-                    <div style={{ ...blocoStyle, marginBottom: 14 }}>
-                      <div style={blocoTitulo}><Layers size={13} /> Por linha de produto</div>
-                      {linhas.map((l, idx) => {
+            {!ranking ? (
+              <div style={{ ...cardStyle, fontSize: 13, color: "#8A8778" }}>Nenhuma venda detalhada nesse período.</div>
+            ) : (
+              <>
+                {/* ---------------- por linha de produto ---------------- */}
+                {linhas && linhas.length > 0 && (
+                  <>
+                    <div style={sectionLabel}><Layers size={12} style={{ verticalAlign: -1, marginRight: 4 }} />Por linha de produto</div>
+                    <div style={{ ...cardStyle, padding: "4px 14px", marginBottom: 16 }}>
+                      {[...linhasSemAFaltar, ...(fatiaSemLinha ? [fatiaSemLinha] : [])].map((l, idx) => {
                         const share = ranking.total > 0 ? (l.valor_atual / ranking.total) * 100 : 0;
-                        const pct = variacao(l.valor_atual, l.valor_ant);
-                        const ehSemLinha = String(l.linha || "").trim().toLowerCase() === ROTULO_SEM_LINHA.toLowerCase();
+                        const p = variacao(l.valor_atual, l.valor_ant);
+                        const ehSemLinha = semLinhaDefinida(l.linha);
+                        const lista = produtosPorLinha.get(String(l.linha || "").trim()) || [];
                         return (
-                          <div key={l.linha} ref={ehSemLinha ? refSemLinha : null}
-                            style={{ padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none",
-                                     background: ehSemLinha && abrirSemLinha ? "#FCFAF4" : "transparent" }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
+                          <div key={l.linha} style={{ padding: "10px 0", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: ehSemLinha ? "#7A6A1E" : "#22231F" }}>
                               <span style={nomeStyle}>{l.linha}</span>
-                              <span style={{ fontWeight: 700, flexShrink: 0 }}>{brl(l.valor_atual)}</span>
+                              <span style={{ fontWeight: 700, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{brl(l.valor_atual)}</span>
                             </div>
-                            <div style={barraShare}><div style={{ ...barraShareFill, width: `${Math.min(100, share)}%` }} /></div>
-                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 10, color: "#8A8778" }}>
+                            <div style={barraShare}><div style={{ ...barraShareFill, width: `${Math.min(100, share)}%`, background: ehSemLinha ? "#C08A2E" : "#22231F" }} /></div>
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, ...notaStyle }}>
                               <span>
-                                {share.toFixed(1)}% do total ·{" "}
-                                {/* O contador vira porta. Antes ele so informava
-                                    "12 produtos" e deixava voce sem saber QUAIS —
-                                    e uma linha e sempre a media de coisas que
-                                    estao indo em direcoes diferentes. */}
-                                {!ehSemLinha && (produtosPorLinha.get(String(l.linha || "").trim()) || []).length > 0 ? (
+                                {share.toFixed(1).replace(".", ",")}% do total ·{" "}
+                                {ehSemLinha ? (
+                                  <span>{l.produtos} {l.produtos === 1 ? "produto" : "produtos"}{semLinhaDetalhe.length > 0 ? " · preencha no quadro acima" : ""}</span>
+                                ) : lista.length > 0 ? (
                                   <button
                                     onClick={() => { setLinhaAberta((v) => v === l.linha ? null : l.linha); setProdutoAberto(null); }}
-                                    style={{ background: "none", border: "none", padding: 0, font: "inherit",
-                                             color: "#8A6A0F", fontWeight: 700, cursor: "pointer" }}>
+                                    style={{ background: "none", border: "none", padding: 0, font: "inherit", color: "#8A6A0F", fontWeight: 700, cursor: "pointer" }}>
                                     {l.produtos} {l.produtos === 1 ? "produto" : "produtos"} {linhaAberta === l.linha ? "▴" : "▾"}
                                   </button>
                                 ) : (
                                   <span>{l.produtos} {l.produtos === 1 ? "produto" : "produtos"}</span>
                                 )}
                               </span>
-                              {pct != null
-                                ? <span style={{ color: pct >= 0 ? "#0F6E56" : "#A32D2D", fontWeight: 700 }}>{pct >= 0 ? "+" : ""}{pct.toFixed(1)}%</span>
+                              {p != null
+                                ? <span style={{ color: corVar(p), fontWeight: 700 }}>{txtVar(p)}</span>
                                 : <span>sem base anterior</span>}
                             </div>
 
                             {/* -------- os produtos que fazem a linha -------- */}
-                            {linhaAberta === l.linha && (
-                              <div style={{ marginTop: 9, border: "1px solid #E8E2D2", borderRadius: 10,
-                                            overflow: "hidden", background: "#FFFFFF" }}>
-                                {(produtosPorLinha.get(String(l.linha || "").trim()) || []).map((p, i) => {
-                                  const v = variacao(p.valor_atual, p.valor_ant);
-                                  const aberto = produtoAberto === p.produto;
-                                  const novo = p.valor_ant === 0 && p.valor_atual > 0;
-                                  const sumiu = p.valor_atual === 0 && p.valor_ant > 0;
-                                  const vq = variacao(p.qtd_atual, p.qtd_ant);
-                                  const pmAtual = p.qtd_atual > 0 ? p.valor_atual / p.qtd_atual : null;
-                                  const pmAnt   = p.qtd_ant   > 0 ? p.valor_ant   / p.qtd_ant   : null;
+                            {!ehSemLinha && linhaAberta === l.linha && (
+                              <div style={{ marginTop: 9, border: "1px solid #E8E2D2", borderRadius: 10, overflow: "hidden", background: "#FFFFFF" }}>
+                                {lista.map((x, i) => {
+                                  const v = variacao(x.valor_atual, x.valor_ant);
+                                  const aberto = produtoAberto === x.produto;
+                                  const novo = x.valor_ant === 0 && x.valor_atual > 0;
+                                  const sumiu = x.valor_atual === 0 && x.valor_ant > 0;
+                                  const vq = variacao(x.qtd_atual, x.qtd_ant);
+                                  const pmAtual = x.qtd_atual > 0 ? x.valor_atual / x.qtd_atual : null;
+                                  const pmAnt = x.qtd_ant > 0 ? x.valor_ant / x.qtd_ant : null;
                                   return (
-                                    <div key={p.produto} style={{ borderTop: i > 0 ? "1px solid #F0EBDD" : "none",
-                                                                  background: aberto ? "#FCFAF4" : "transparent" }}>
-                                      <button
-                                        onClick={() => setProdutoAberto(aberto ? null : p.produto)}
-                                        style={{ width: "100%", display: "flex", alignItems: "center", gap: 8,
-                                                 padding: "8px 11px", background: "none", border: "none",
-                                                 font: "inherit", textAlign: "left", cursor: "pointer" }}>
-                                        <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600,
-                                                       color: "#22231F", ...nomeStyle }}>{p.produto}</span>
-                                        <span style={{ fontSize: 12, fontWeight: 700, whiteSpace: "nowrap",
-                                                       fontVariantNumeric: "tabular-nums" }}>{brl(p.valor_atual)}</span>
-                                        <span style={{ fontSize: 10.5, fontWeight: 700, minWidth: 62, textAlign: "right",
-                                                       whiteSpace: "nowrap",
-                                                       color: novo ? "#0F6E56" : sumiu ? "#A32D2D"
-                                                            : v == null ? "#8A8778" : v >= 0 ? "#0F6E56" : "#A32D2D" }}>
-                                          {novo ? "novo" : sumiu ? "sumiu"
-                                            : v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}
+                                    <div key={x.produto} style={{ borderTop: i > 0 ? "1px solid #F0EBDD" : "none", background: aberto ? "#FCFAF4" : "transparent" }}>
+                                      <button onClick={() => setProdutoAberto(aberto ? null : x.produto)}
+                                        style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "8px 11px",
+                                                 background: "none", border: "none", font: "inherit", textAlign: "left", cursor: "pointer" }}>
+                                        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, color: "#22231F", ...nomeStyle }}>{x.produto}</span>
+                                        <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{brl(x.valor_atual)}</span>
+                                        <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 62, textAlign: "right", whiteSpace: "nowrap",
+                                                       color: novo ? "#2F8F5B" : sumiu ? "#C4432B" : corVar(v) }}>
+                                          {novo ? "novo" : sumiu ? "sumiu" : txtVar(v)}
                                         </span>
                                       </button>
-
                                       {aberto && (
                                         <div style={{ padding: "0 11px 11px" }}>
-                                          <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto",
-                                                        gap: "4px 10px", fontSize: 11,
-                                                        fontVariantNumeric: "tabular-nums" }}>
-                                            <span style={{ color: "#8A8778" }}></span>
+                                          <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: "4px 12px", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+                                            <span />
                                             <span style={{ color: "#8A8778", textAlign: "right" }}>antes</span>
                                             <span style={{ color: "#8A8778", textAlign: "right" }}>agora</span>
                                             <span style={{ color: "#8A8778", textAlign: "right" }}>var.</span>
 
                                             <span style={{ color: "#8A8778" }}>Faturamento</span>
-                                            <span style={{ textAlign: "right" }}>{brl(p.valor_ant)}</span>
-                                            <span style={{ textAlign: "right", fontWeight: 700 }}>{brl(p.valor_atual)}</span>
-                                            <span style={{ textAlign: "right", fontWeight: 700,
-                                                           color: v == null ? "#8A8778" : v >= 0 ? "#0F6E56" : "#A32D2D" }}>
-                                              {v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}
-                                            </span>
+                                            <span style={{ textAlign: "right" }}>{brl(x.valor_ant)}</span>
+                                            <span style={{ textAlign: "right", fontWeight: 700 }}>{brl(x.valor_atual)}</span>
+                                            <span style={{ textAlign: "right", fontWeight: 700, color: corVar(v) }}>{txtVar(v)}</span>
 
                                             <span style={{ color: "#8A8778" }}>Quantidade</span>
-                                            <span style={{ textAlign: "right" }}>{p.qtd_ant.toLocaleString("pt-BR")}</span>
-                                            <span style={{ textAlign: "right", fontWeight: 700 }}>{p.qtd_atual.toLocaleString("pt-BR")}</span>
-                                            <span style={{ textAlign: "right", fontWeight: 700,
-                                                           color: vq == null ? "#8A8778" : vq >= 0 ? "#0F6E56" : "#A32D2D" }}>
-                                              {vq == null ? "—" : `${vq >= 0 ? "+" : ""}${vq.toFixed(1)}%`}
-                                            </span>
+                                            <span style={{ textAlign: "right" }}>{x.qtd_ant.toLocaleString("pt-BR")}</span>
+                                            <span style={{ textAlign: "right", fontWeight: 700 }}>{x.qtd_atual.toLocaleString("pt-BR")}</span>
+                                            <span style={{ textAlign: "right", fontWeight: 700, color: corVar(vq) }}>{txtVar(vq)}</span>
 
                                             <span style={{ color: "#8A8778" }}>Preço médio</span>
                                             <span style={{ textAlign: "right" }}>{pmAnt == null ? "—" : brl(pmAnt)}</span>
                                             <span style={{ textAlign: "right", fontWeight: 700 }}>{pmAtual == null ? "—" : brl(pmAtual)}</span>
                                             <span style={{ textAlign: "right", color: "#8A8778" }}>
-                                              {pmAnt != null && pmAtual != null && pmAnt > 0
-                                                ? `${pmAtual - pmAnt >= 0 ? "+" : ""}${(((pmAtual - pmAnt) / pmAnt) * 100).toFixed(1)}%`
-                                                : "—"}
+                                              {pmAnt != null && pmAtual != null && pmAnt > 0 ? txtVar(((pmAtual - pmAnt) / pmAnt) * 100) : "—"}
                                             </span>
                                           </div>
-
                                           {/* A leitura que o numero sozinho nao da.
                                               Faturamento subindo com quantidade caindo
                                               e preco, nao demanda — e as duas coisas
                                               pedem decisoes opostas. */}
-                                          <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 7, lineHeight: 1.55 }}>
+                                          <div style={{ ...notaStyle, marginTop: 7, lineHeight: 1.55 }}>
                                             {vq != null && v != null && vq < -2 && v > 2
                                               ? "Faturou mais vendendo menos: quem segurou foi o preço, não a procura."
                                               : vq != null && v != null && vq > 2 && v < -2
@@ -1282,16 +1080,11 @@ export default function Dashboard() {
                                 })}
                                 {/* A linha diz "12 produtos" contando so quem
                                     vendeu AGORA; a lista mostra tambem quem
-                                    vendia antes e parou. Sem esta nota os dois
-                                    numeros parecem se contradizer — e quem
-                                    parou de vender e justamente o que voce
-                                    precisa ver. */}
+                                    vendia antes e parou. */}
                                 {(() => {
-                                  const lista = produtosPorLinha.get(String(l.linha || "").trim()) || [];
-                                  const pararam = lista.filter((p) => p.valor_atual === 0 && p.valor_ant > 0).length;
+                                  const pararam = lista.filter((x) => x.valor_atual === 0 && x.valor_ant > 0).length;
                                   return pararam > 0 ? (
-                                    <div style={{ padding: "7px 11px", borderTop: "1px solid #F0EBDD",
-                                                  fontSize: 10.5, color: "#8A8778", lineHeight: 1.5 }}>
+                                    <div style={{ padding: "7px 11px", borderTop: "1px solid #F0EBDD", ...notaStyle, lineHeight: 1.5 }}>
                                       {pararam} {pararam === 1 ? "produto vendia" : "produtos vendiam"} antes e
                                       {pararam === 1 ? " parou" : " pararam"} — por isso a lista tem mais itens que a contagem da linha.
                                     </div>
@@ -1299,291 +1092,390 @@ export default function Dashboard() {
                                 })()}
                               </div>
                             )}
-
-                            {/* O botao mora AQUI, na propria fatia "Sem linha
-                                definida", e nao num aviso la em cima que so
-                                aparecia quando a cobertura estava abaixo de
-                                70%. Era exatamente esse o buraco: assim que
-                                voce preencheu o suficiente pra passar dos
-                                70%, o aviso sumia — e com ele a unica porta
-                                pra terminar o servico. Agora a porta esta na
-                                linha que incomoda, e some so quando nao
-                                sobra nenhum produto pra preencher. */}
-                            {ehSemLinha && semLinhaDetalhe.length > 0 && (
-                              <button onClick={() => setAbrirSemLinha((v) => !v)}
-                                style={{ marginTop: 8, background: abrirSemLinha ? "#FFFFFF" : "#22231F",
-                                         color: abrirSemLinha ? "#22231F" : "#F3EFE3",
-                                         border: abrirSemLinha ? "1px solid #E8E2D2" : "none",
-                                         borderRadius: 8, padding: "7px 12px", fontSize: 11.5,
-                                         fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-                                {abrirSemLinha
-                                  ? "Esconder a lista"
-                                  : `Definir a linha desses ${semLinhaDetalhe.length}`}
-                              </button>
-                            )}
-
-                            {ehSemLinha && abrirSemLinha && semLinhaDetalhe.length > 0 && (
-                              <div style={{ marginTop: 10 }}>
-                          <div style={{ border: "1px solid #E8E2D2", borderRadius: 12, overflow: "hidden",
-                                        background: "#FFFFFF", marginBottom: 14 }}>
-                            <div style={{ padding: "10px 12px", background: "#F6F1E7", borderBottom: "1px solid #E8E2D2" }}>
-                              <div style={{ fontSize: 12.5, fontWeight: 800 }}>
-                                {semLinhaDetalhe.length} produtos sem linha · {brl(semLinhaDetalhe.reduce((t, p) => t + p.valor_atual, 0))}
-                              </div>
-                              <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 2, lineHeight: 1.5 }}>
-                                Escolha a linha aqui mesmo — grava na hora e esta fatia encolhe na sua
-                                frente. Ordenados pelo que mais fatura: o primeiro é o que mais muda o resultado.
-                              </div>
-
-                              {foraDoCadastro.length > 0 && (
-                                <div style={{ marginTop: 8, fontSize: 10.5, color: "#8A8778", lineHeight: 1.5 }}>
-                                  Os <b style={{ color: "#A32D2D" }}>{foraDoCadastro.length} em vermelho</b> o
-                                  CardápioWeb manda sem código. Aponte o prato que já existe no seu cadastro —
-                                  a partir daí toda venda com esse nome cai lá sozinha.
-                                </div>
-                              )}
-                            </div>
-                            {erroLinha && (
-                              <div style={{ padding: "9px 12px", fontSize: 12, color: "#A32D2D", borderBottom: "1px solid #F0EBDD" }}>{erroLinha}</div>
-                            )}
-                            {semLinhaDetalhe.slice(0, 40).map((p, idx) => (
-                              <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                                                            padding: "9px 12px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
-                                <div style={{ flex: 1, minWidth: 150 }}>
-                                  <div style={{ fontSize: 12.5, fontWeight: 600, ...nomeStyle }}>{p.produto}</div>
-                                  <div style={{ fontSize: 10.5, color: p.pratoId ? "#8A8778" : "#A32D2D", marginTop: 1 }}>
-                                    {p.qtd_atual.toLocaleString("pt-BR")} un
-                                    {p.pratoId ? "" : (p.sem_codigo
-                                      ? " · vem sem código do CardápioWeb"
-                                      : " · fora do cadastro de pratos")}
-                                    {p.ensinado && " · casado por você"}
-                                  </div>
-                                </div>
-                                <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap" }}>{brl(p.valor_atual)}</span>
-                                {p.pratoId ? (
-                                  <SeletorLinha valor="" linhas={LINHAS_PRODUTO} onCriada={lembrarLinha}
-                                    disabled={salvandoLinha === p.produto}
-                                    vazio={salvandoLinha === p.produto ? "salvando…" : "Escolher linha…"}
-                                    onEscolher={(l) => l && salvarLinhaDoProduto(p, l)}
-                                    style={{ padding: "6px 8px", fontSize: 11.5, border: "1px solid #E8E2D2",
-                                             borderRadius: 7, background: "#FFFFFF", fontFamily: "inherit",
-                                             color: "#22231F", minWidth: 150 }} />
-                                ) : (
-                                  /* Item sem dono. O seletor lista os SEUS pratos,
-                                     nao linhas: a pergunta aqui e "isso e qual prato
-                                     seu?", e a resposta vale pra sempre. Ordenado
-                                     por nome porque e assim que se procura um. */
-                                  <select defaultValue="" disabled={ensinando === p.produto}
-                                    onChange={(e) => ensinarPrato(p, e.target.value)}
-                                    style={{ padding: "6px 8px", fontSize: 11.5, border: "1px solid #E1C6C6",
-                                             borderRadius: 7, background: "#FFFFFF", fontFamily: "inherit",
-                                             color: "#22231F", minWidth: 190 }}>
-                                    <option value="">
-                                      {ensinando === p.produto ? "gravando…" : "É qual prato meu?"}
-                                    </option>
-                                    {pratosOrdenados.map((pr) => (
-                                      <option key={pr.id} value={pr.id}>
-                                        {pr.nome}{pr.linha_produto ? ` · ${pr.linha_produto}` : ""}
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
-                              </div>
-                            ))}
-                            {semLinhaDetalhe.length > 40 && (
-                              <div style={{ padding: "9px 12px", borderTop: "1px solid #F0EBDD", fontSize: 10.5, color: "#8A8778" }}>
-                                Mostrando os 40 que mais faturam, de {semLinhaDetalhe.length}. Preencha esses e a lista se refaz com os próximos.
-                              </div>
-                            )}
-                          </div>
-                              </div>
-                            )}
                           </div>
                         );
                       })}
                     </div>
-                  )}
+                  </>
+                )}
 
-                  {/* 5 maiores faturamentos */}
-                  <div style={{ ...blocoStyle, marginBottom: 14 }}>
+                {/* ---------------- ranking em três colunas ---------------- */}
+                <div style={sectionLabel}>Ranking</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+                  <div style={blocoStyle}>
                     <div style={blocoTitulo}><Trophy size={13} /> 5 maiores faturamentos</div>
                     {ranking.maiores.map((p, idx) => (
-                      <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                      <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
                         <span style={posicaoStyle}>{idx + 1}</span>
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ fontSize: 13, color: "#22231F", ...nomeStyle }}>{p.produto}</div>
-                          <div style={{ fontSize: 10, color: "#8A8778" }}>
-                            {p.qtd_atual.toLocaleString("pt-BR")} un · {ranking.total > 0 ? ((p.valor_atual / ranking.total) * 100).toFixed(1) : "0"}% do total
+                          <div style={notaStyle}>
+                            {p.qtd_atual.toLocaleString("pt-BR")} un · {ranking.total > 0 ? ((p.valor_atual / ranking.total) * 100).toFixed(1).replace(".", ",") : "0"}% do total
                           </div>
                         </div>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: "#22231F", flexShrink: 0 }}>{brl(p.valor_atual)}</span>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: "#22231F", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{brl(p.valor_atual)}</span>
                       </div>
                     ))}
                   </div>
 
-                  {/* crescimentos */}
-                  <div style={{ ...blocoStyle, marginBottom: 14 }}>
-                    <div style={{ ...blocoTitulo, color: "#0F6E56" }}><TrendingUp size={13} /> 5 maiores crescimentos</div>
+                  <div style={blocoStyle}>
+                    <div style={{ ...blocoTitulo, color: "#2F8F5B" }}><TrendingUp size={13} /> 5 maiores crescimentos</div>
                     {ranking.crescimentos.length === 0 && <div style={vazioStyle}>Nenhum produto com base de comparação cresceu nesse período.</div>}
                     {ranking.crescimentos.map((p, idx) => (
-                      <div key={p.produto} style={{ padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                      <div key={p.produto} style={{ padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
                           <span style={nomeStyle}>{p.produto}</span>
-                          <span style={{ fontWeight: 800, color: "#0F6E56", flexShrink: 0 }}>+{p.pct.toFixed(0)}%</span>
+                          <span style={{ fontWeight: 800, color: "#2F8F5B", flexShrink: 0 }}>+{p.pct.toFixed(0)}%</span>
                         </div>
-                        <div style={{ fontSize: 10, color: "#8A8778" }}>{brl(p.valor_ant)} → {brl(p.valor_atual)} · {p.delta >= 0 ? "+" : ""}{brl(p.delta)} · {brl(p.preco_medio)} a un.</div>
+                        <div style={notaStyle}>{brl(p.valor_ant)} → {brl(p.valor_atual)} · {brl(p.preco_medio)} a un.</div>
                       </div>
                     ))}
                   </div>
 
-                  {/* quedas */}
-                  <div style={{ ...blocoStyle, marginBottom: 14 }}>
-                    <div style={{ ...blocoTitulo, color: "#A32D2D" }}><TrendingDown size={13} /> 5 maiores quedas</div>
+                  <div style={blocoStyle}>
+                    <div style={{ ...blocoTitulo, color: "#C4432B" }}><TrendingDown size={13} /> 5 maiores quedas</div>
                     {ranking.quedas.length === 0 && <div style={vazioStyle}>Nenhum produto com base de comparação caiu nesse período.</div>}
                     {ranking.quedas.map((p, idx) => (
-                      <div key={p.produto} style={{ padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                      <div key={p.produto} style={{ padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
                           <span style={nomeStyle}>{p.produto}</span>
-                          <span style={{ fontWeight: 800, color: "#A32D2D", flexShrink: 0 }}>{p.pct.toFixed(0)}%</span>
+                          <span style={{ fontWeight: 800, color: "#C4432B", flexShrink: 0 }}>−{Math.abs(p.pct).toFixed(0)}%</span>
                         </div>
-                        <div style={{ fontSize: 10, color: "#8A8778" }}>
-                          {brl(p.valor_ant)} → {brl(p.valor_atual)} · {brl(p.delta)} · {brl(p.preco_medio)} a un.
-                        </div>
+                        <div style={notaStyle}>{brl(p.valor_ant)} → {brl(p.valor_atual)} · {brl(p.preco_medio)} a un.</div>
                       </div>
                     ))}
                   </div>
+                </div>
+                <div style={{ ...notaStyle, margin: "6px 2px 14px", lineHeight: 1.55 }}>
+                  Crescimento e queda só consideram produtos acima de {brl(PISO_PRECO)}: bala, bombom e refrigerante variam muito em percentual sem mover o caixa.
+                  Produto que vendeu <b>zero</b> não entra na queda — vai para “Pararam de vender”.
+                </div>
 
-                  <div style={{ fontSize: 10, color: "#8A8778", marginTop: -6, marginBottom: 14, padding: "0 2px" }}>
-                    Crescimento e queda só consideram produtos acima de {brl(PISO_PRECO)}. Bala, bombom e refrigerante variam muito em percentual sem mover o caixa — entrariam no lugar do que interessa.
-                    Produto que vendeu <b>zero</b> no período não entra na queda: −100% é sumiço, não queda, e ocuparia as cinco vagas escondendo o que caiu de verdade.
-                  </div>
-
-                  {/* pararam de vender — fora do ranking, em quadro próprio */}
-                  {ranking.sumiram.length > 0 && (
-                    <div style={{ ...blocoStyle, marginBottom: 14 }}>
-                      <div style={blocoTitulo}>Pararam de vender</div>
-                      {ranking.sumiram.slice(0, 8).map((p, idx) => (
-                        <div key={p.produto} style={{ padding: "10px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
-                            <span style={nomeStyle}>{p.produto}</span>
-                            <span style={{ fontSize: 12, color: "#8A8778", flexShrink: 0 }}>vendia {brl(p.valor_ant)}</span>
+                {/* ---------------- quem parou e quem entrou, lado a lado ---------------- */}
+                {(ranking.sumiram.length > 0 || ranking.novos.length > 0) && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10, marginBottom: 14 }}>
+                    {ranking.sumiram.length > 0 && (
+                      <div style={blocoStyle}>
+                        <div style={blocoTitulo}>Pararam de vender</div>
+                        {ranking.sumiram.slice(0, 8).map((p, idx) => (
+                          <div key={p.produto} style={{ padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
+                              <span style={nomeStyle}>{p.produto}</span>
+                              <span style={{ fontSize: 12, color: "#8A8778", flexShrink: 0 }}>vendia {brl(p.valor_ant)}</span>
+                            </div>
+                            {p.provavelRenome ? (
+                              <div style={{ ...notaStyle, color: "#8A6A0F", marginTop: 2 }}>
+                                provavelmente virou <b>{p.provavelRenome.produto}</b>, que entrou no período — confira no cardápio
+                              </div>
+                            ) : (
+                              <div style={{ ...notaStyle, marginTop: 2 }}>sem nome parecido entre os que entraram — saiu do cardápio ou parou mesmo</div>
+                            )}
                           </div>
-                          {p.provavelRenome ? (
-                            <div style={{ fontSize: 10, color: "#8A6A0F", marginTop: 2 }}>
-                              provavelmente virou <b>{p.provavelRenome.produto}</b>, que entrou no período — confira no cardápio
-                            </div>
-                          ) : (
-                            <div style={{ fontSize: 10, color: "#8A8778", marginTop: 2 }}>
-                              sem nome parecido entre os que entraram — saiu do cardápio ou parou mesmo
-                            </div>
-                          )}
+                        ))}
+                        <div style={{ ...notaStyle, padding: "9px 14px", borderTop: "1px solid #F0EBDD", lineHeight: 1.55 }}>
+                          Vendeu no período anterior e zero neste. Quase sempre é item tirado do cardápio ou <b>renomeado</b> — aí ele aparece em “Entraram no período” com o nome novo.
                         </div>
-                      ))}
-                      <div style={{ fontSize: 10, color: "#8A8778", padding: "9px 14px", borderTop: "1px solid #F0EBDD", lineHeight: 1.55 }}>
-                        Vendeu no período anterior e zero neste. Quase sempre é item tirado do cardápio ou <b>renomeado</b> — quando é renome, o produto reaparece aqui do lado, em "Entraram no período", com o nome novo.
                       </div>
-                    </div>
-                  )}
+                    )}
+                    {ranking.novos.length > 0 && (
+                      <div style={blocoStyle}>
+                        <div style={blocoTitulo}>Entraram no período</div>
+                        {ranking.novos.slice(0, QUANTOS_NO_RANKING).map((p, idx) => (
+                          <div key={p.produto} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none", fontSize: 13 }}>
+                            <span style={{ ...nomeStyle, color: "#22231F" }}>{p.produto}</span>
+                            <span style={{ color: "#22231F", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{brl(p.valor_atual)}</span>
+                          </div>
+                        ))}
+                        <div style={{ ...notaStyle, padding: "0 14px 10px" }}>Não venderam nada no período anterior, então não entram no ranking de crescimento.</div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  {ranking.novos.length > 0 && (
-                    <div style={{ ...blocoStyle, marginBottom: 14 }}>
-                      <div style={blocoTitulo}>Entraram no período</div>
-                      {ranking.novos.slice(0, QUANTOS_NO_RANKING).map((p, idx) => (
-                        <div key={p.produto} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none", fontSize: 12 }}>
-                          <span style={{ ...nomeStyle, color: "#22231F" }}>{p.produto}</span>
-                          <span style={{ color: "#22231F", flexShrink: 0 }}>{brl(p.valor_atual)}</span>
-                        </div>
-                      ))}
-                      <div style={{ fontSize: 10, color: "#8A8778", padding: "0 14px 10px" }}>Não venderam nada no período anterior, então não entram no ranking de crescimento.</div>
-                    </div>
-                  )}
+                <button onClick={() => setVerTodos((v) => !v)} style={{ ...btnGhost, width: "100%", marginBottom: verTodos ? 8 : 0 }}>
+                  {verTodos ? "Esconder a lista completa" : `Ver todos os ${ranking.vendidos.length} produtos`}
+                </button>
 
-                  <button onClick={() => setVerTodos((v) => !v)} style={{ ...btnGhost, width: "100%", marginBottom: verTodos ? 8 : 16 }}>
-                    {verTodos ? "Esconder a lista completa" : `Ver todos os ${ranking.vendidos.length} produtos`}
-                  </button>
-
-                  {verTodos && (
+                {verTodos && (
+                  <>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
                       {ORDENS_LISTA.map((o) => (
-                        <button key={o.chave} onClick={() => setOrdemLista(o.chave)}
-                          style={{
-                            border: "1px solid #E8E2D2", borderRadius: 999, padding: "6px 12px",
-                            fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
-                            background: ordemLista === o.chave ? "#22231F" : "#FFFFFF",
-                            color: ordemLista === o.chave ? "#F3EFE3" : "#8A8778",
-                            borderColor: ordemLista === o.chave ? "#22231F" : "#E8E2D2",
-                          }}>
-                          {o.rotulo}
-                        </button>
+                        <button key={o.chave} onClick={() => setOrdemLista(o.chave)} style={chipStyle(ordemLista === o.chave)}>{o.rotulo}</button>
                       ))}
                     </div>
-                  )}
-
-                  {verTodos && (
-                    <div style={{ ...blocoStyle, marginBottom: 16 }}>
+                    <div style={blocoStyle}>
                       {ordenarLista(ranking.vendidos, ordemLista).map((p, idx) => {
-                        const pct = variacao(p.valor_atual, p.valor_ant);
+                        const v = variacao(p.valor_atual, p.valor_ant);
                         return (
                           <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
                             <div style={{ minWidth: 0, flex: 1 }}>
-                              <div style={{ fontSize: 12, color: "#22231F", ...nomeStyle }}>{p.produto}</div>
-                              <div style={{ fontSize: 10, color: p.no_cadastro ? "#8A8778" : "#A32D2D" }}>
+                              <div style={{ fontSize: 13, color: "#22231F", ...nomeStyle }}>{p.produto}</div>
+                              <div style={{ ...notaStyle, color: p.no_cadastro ? "#8A8778" : "#A32D2D" }}>
                                 {p.no_cadastro ? p.linha : "fora do cadastro de pratos"} · {p.qtd_atual.toLocaleString("pt-BR")} un
                               </div>
                             </div>
                             <div style={{ textAlign: "right", flexShrink: 0 }}>
-                              <div style={{ fontSize: 12, color: "#22231F" }}>{brl(p.valor_atual)}</div>
-                              {pct != null && <div style={{ fontSize: 10, fontWeight: 700, color: pct >= 0 ? "#0F6E56" : "#A32D2D" }}>{pct >= 0 ? "+" : ""}{pct.toFixed(0)}%</div>}
+                              <div style={{ fontSize: 13, color: "#22231F", fontVariantNumeric: "tabular-nums" }}>{brl(p.valor_atual)}</div>
+                              {v != null && <div style={{ fontSize: 11.5, fontWeight: 700, color: corVar(v) }}>{txtVar(v, 0)}</div>}
                             </div>
                           </div>
                         );
                       })}
                     </div>
-                  )}
-                </>
-              )}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+        {botaoAtualizar}
+      </div>
+    );
+  }
 
-              <div style={sectionLabel}>Custos por centro de custo</div>
-              <div style={{ border: "1px solid #E8E2D2", borderRadius: 12, overflow: "hidden", background: "#FFFFFF" }}>
-                {Object.entries(custos.porCentroCusto).sort((a, b) => b[1] - a[1]).map(([centro, valor], idx) => (
-                  <div key={centro} style={{ display: "flex", justifyContent: "space-between", padding: "8px 14px", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none", fontSize: 12 }}>
-                    <span style={{ color: centro === "sem_centro" ? "#A32D2D" : "#22231F" }}>{centro === "sem_centro" ? "Sem centro de custo" : (centroLabel[centro] || centro)}</span>
-                    <span style={{ color: "#22231F" }}>{brl(valor)}</span>
-                  </div>
-                ))}
-                {Object.keys(custos.porCentroCusto).length === 0 && <div style={{ padding: 14, fontSize: 13, color: "#8A8778" }}>Nenhuma conta lançada esse mês ainda.</div>}
-              </div>
+  // ------------------------------------------------------------------
+  // Aba "Previsão e custos" (padrão)
+  // ------------------------------------------------------------------
+  const linhaConta = { display: "flex", justifyContent: "space-between", gap: 8, padding: "7px 0", borderBottom: "1px solid #EFE9DA", fontSize: 13 };
+  return (
+    <div>
+      {cartaoCarga}
+      {avisoErro}
 
-              {!sincronizando && (
-                <button onClick={atualizar} disabled={recalculando} style={{ ...btnGhost, width: "100%", display: "flex", justifyContent: "center", gap: 6, marginTop: 16 }}>
-                  {recalculando ? <Loader2 size={14} /> : <RefreshCw size={14} />} Atualizar
-                </button>
-              )}
-            </>
+      {/* Estado do histórico, numa faixa fina: a primeira coisa da aba é o
+          dinheiro, não a manutenção do sistema. */}
+      {!carregando && !sincronizando && (
+        <div style={{
+          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+          background: (cacheVazio || cacheParcial) ? "#FBF3D9" : "#FFFFFF",
+          border: "1px solid " + ((cacheVazio || cacheParcial) ? "#E8D48A" : "#E8E2D2"),
+          borderRadius: 10, padding: "8px 12px", marginBottom: 14,
+        }}>
+          <span style={{ ...dotStyle, background: cacheVazio ? "#A32D2D" : cacheParcial ? "#C08A2E" : "#0F6E56" }} />
+          <div style={{ fontSize: 12.5, color: (cacheVazio || cacheParcial) ? "#7A6A1E" : "#8A8778", flex: 1, minWidth: 180 }}>
+            {cacheVazio
+              ? "Histórico de vendas ainda não carregado — sem ele a previsão não tem base."
+              : cacheParcial
+                ? `Faltam ${faltando} dias no histórico · a previsão funciona, mas fica menos confiável`
+                : `Histórico completo · ${cache.total} dias · atualizado ${dataHoraCurta(cache.atualizadoEm)}`}
+          </div>
+          {(cacheVazio || cacheParcial) && (
+            <button onClick={popularHistorico}
+              style={{ ...btnGhost, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap", fontWeight: 700, color: "#22231F" }}>
+              <RefreshCw size={14} />
+              {cacheVazio ? "Carregar histórico" : "Continuar carga"}
+              <span style={{ color: "#8A8778", fontWeight: 500 }}>
+                · {Math.max(1, Math.round((faltando / TAMANHO_FATIA) * (PAUSA_ENTRE_FATIAS / 1000 + TAMANHO_FATIA * SEGUNDOS_POR_DIA) / 60))} min
+              </span>
+            </button>
           )}
-        </>
+        </div>
       )}
+
+      {carregando ? (
+        <div style={{ fontSize: 13, color: "#8A8778" }}>Carregando…</div>
+      ) : faturamento && custos ? (
+        <>
+          <div style={sectionLabel}>O mês em dinheiro</div>
+
+          {/* O dinheiro que JA ENTROU vem primeiro e vem grande. Previsao e
+              palpite — bom pra planejar, ruim pra abrir a tela e saber onde
+              voce esta. */}
+          <div style={{ ...cardStyle, background: "#F6F1E7", borderColor: "#E3DCCA",
+                        display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div>
+              <div style={labelStyle}>Faturamento de {faturamento.mesAtualLabel.toLowerCase()} até aqui</div>
+              <div style={{ fontSize: 30, fontWeight: 800, color: "#22231F", fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>
+                {brl(faturamento.realizadoMes)}
+              </div>
+              <div style={{ ...notaStyle, marginTop: 2 }}>dia 1 ao dia {faturamento.diaDeCorte} · dinheiro que já entrou</div>
+            </div>
+            {faturamento.meses.length > 0 && (() => {
+              const m = faturamento.meses[0];
+              const p = m.ate > 0 ? ((faturamento.realizadoMes - m.ate) / m.ate) * 100 : null;
+              return (
+                <div style={{ textAlign: "right" }}>
+                  <div style={notaStyle}>vs {m.label.toLowerCase()}, mesmos dias</div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: corVar(p), display: "flex", alignItems: "center", gap: 4, justifyContent: "flex-end" }}>
+                    {p != null && (p >= 0 ? <TrendingUp size={15} /> : <TrendingDown size={15} />)} {txtVar(p)}
+                  </div>
+                  <div style={{ ...notaStyle, fontVariantNumeric: "tabular-nums" }}>{brl(m.ate)}</div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Três cartões na ordem em que a conta acontece: entra, sai, sobra. */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, marginTop: 10 }}>
+            <div style={cardStyle}>
+              <div style={labelStyle}>Entra · faturamento previsto</div>
+              <div style={valorMedio}>{brl(faturamento.totalMes)}</div>
+              <div style={{ ...notaStyle, marginTop: 2 }}>realizado {brl(faturamento.realizadoMes)} + previsto {brl(faturamento.previstoRestoMes)}</div>
+            </div>
+            <div style={cardStyle}>
+              <div style={labelStyle}>Sai · custos lançados</div>
+              <div style={{ ...valorMedio, color: "#C4432B" }}>{brl(custos.totalPrevisto)}</div>
+              <div style={{ ...notaStyle, marginTop: 2 }}>já lançado {brl(custos.totalJaLancado)}</div>
+            </div>
+            <div style={{ ...cardStyle, background: "#F6F1E7", borderColor: "#E3DCCA" }}>
+              <div style={labelStyle}>Sobra prevista</div>
+              <div style={{ ...valorMedio, color: lucroPrevisto >= 0 ? "#2F8F5B" : "#C4432B" }}>{brl(lucroPrevisto)}</div>
+              <div style={{ ...notaStyle, marginTop: 2 }}>só com o que já está lançado em contas</div>
+            </div>
+          </div>
+
+          {/* Esse número engana quando falta conta lançada: faturar 130 mil
+              e ter 14 mil de custo daria 89% de "lucro", que nenhuma
+              hamburgueria tem. */}
+          {faturamento.totalMes > 0 && custos.totalPrevisto / faturamento.totalMes < 0.45 && (
+            <div style={{ ...avisoStyle, marginTop: 10, marginBottom: 0 }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                Sobra otimista: os custos lançados são só{" "}
+                <b>{((custos.totalPrevisto / faturamento.totalMes) * 100).toFixed(0)}%</b> do faturamento previsto.
+                Faltam contas do mês (pessoal, aluguel, energia, impostos, compras ainda não lançadas).
+                O número que já desconta os ingredientes é a margem de contribuição, logo abaixo; o resultado de verdade está no DRE.
+              </div>
+            </div>
+          )}
+
+          {/* Margem de contribuição e custos por centro, lado a lado */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10, marginTop: 10 }}>
+            {projecao && (
+              <div style={cardStyle}>
+                <div style={{ ...labelStyle, marginBottom: 6 }}>Margem de contribuição projetada</div>
+                <div style={linhaConta}><span style={{ color: "#5C5A4E" }}>Faturamento previsto</span><b style={{ fontVariantNumeric: "tabular-nums" }}>{brl(faturamento.totalMes)}</b></div>
+                <div style={linhaConta}><span style={{ color: "#5C5A4E" }}>(−) Custo dos ingredientes</span><b style={{ color: "#C4432B", fontVariantNumeric: "tabular-nums" }}>{brl(projecao.cmvPrevisto)}</b></div>
+                <div style={{ ...linhaConta, borderBottom: "none", alignItems: "baseline" }}>
+                  <b style={{ fontSize: 14 }}>Sobra pra pagar o resto</b>
+                  <b style={{ fontSize: 16, color: "#2F8F5B", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                    {brl(projecao.margem)} <span style={{ fontSize: 12 }}>· {projecao.margemPct.toFixed(1).replace(".", ",")}%</span>
+                  </b>
+                </div>
+                <div style={{ ...notaStyle, lineHeight: 1.55 }}>
+                  Os ingredientes comem <b>{projecao.taxa.toFixed(1).replace(".", ",")}%</b> da venda, pelo que suas fichas técnicas dizem sobre o que
+                  você realmente vendeu esse mês — não pela média do cardápio. É <b>margem de contribuição, não lucro</b>:
+                  pessoal, aluguel, energia e imposto ainda saem daí, e estão no DRE.
+                </div>
+                {projecao.cobertura < 90 && (
+                  <div style={{ fontSize: 12, color: "#7A6A1E", background: "#FBF3D9", border: "1px solid #E8D48A", borderRadius: 8, padding: "8px 10px", marginTop: 8, lineHeight: 1.5 }}>
+                    Só {projecao.cobertura.toFixed(0)}% da venda do mês veio de prato com ficha cadastrada.
+                    Os {brl(projecao.semFicha)} restantes entram com custo zero, então a margem real é menor que essa.
+                  </div>
+                )}
+              </div>
+            )}
+            <div style={cardStyle}>
+              <div style={{ ...labelStyle, marginBottom: 6 }}>Custos por centro de custo</div>
+              {Object.entries(custos.porCentroCusto).sort((a, b) => b[1] - a[1]).map(([centro, valor], idx, arr) => (
+                <div key={centro} style={{ ...linhaConta, borderBottom: idx === arr.length - 1 ? "none" : linhaConta.borderBottom }}>
+                  <span style={{ color: centro === "sem_centro" ? "#A32D2D" : "#5C5A4E" }}>
+                    {centro === "sem_centro" ? "Sem centro de custo" : (centroLabel[centro] || centro)}
+                  </span>
+                  <b style={{ fontVariantNumeric: "tabular-nums" }}>{brl(valor)}</b>
+                </div>
+              ))}
+              {Object.keys(custos.porCentroCusto).length === 0 && <div style={{ fontSize: 13, color: "#8A8778" }}>Nenhuma conta lançada esse mês ainda.</div>}
+            </div>
+          </div>
+
+          {/* --------------------------------------------------------
+              Mes a mes, nos mesmos dias. A regra e uma so: comparar
+              periodo com periodo do MESMO tamanho. "Agosto ate o dia 20"
+              contra "julho inteiro" e o calendario fingindo queda.
+              -------------------------------------------------------- */}
+          {faturamento.meses.length > 0 && (() => {
+            const maior = Math.max(faturamento.realizadoMes, ...faturamento.meses.map((x) => x.ate), 1);
+            return (
+              <>
+                <div style={{ ...sectionLabel, marginTop: 18 }}>Mês a mês — do dia 1 ao dia {faturamento.diaDeCorte}</div>
+                <div style={{ ...cardStyle, padding: "4px 14px" }}>
+                  <div style={{ ...linhaConta, fontSize: 14, padding: "10px 0" }}>
+                    <b>{faturamento.mesAtualLabel}</b>
+                    <b style={{ fontVariantNumeric: "tabular-nums" }}>{brl(faturamento.realizadoMes)}</b>
+                  </div>
+                  {faturamento.meses.map((m, idx) => {
+                    const p = m.ate > 0 ? ((faturamento.realizadoMes - m.ate) / m.ate) * 100 : null;
+                    return (
+                      <div key={m.label} style={{ padding: "10px 0", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: "#22231F" }}>
+                          <span>{m.label}</span>
+                          <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{brl(m.ate)}</span>
+                        </div>
+                        <div style={barraShare}>
+                          <div style={{ ...barraShareFill, width: `${Math.min(100, (m.ate / maior) * 100)}%`, background: "#B9B2A0" }} />
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, ...notaStyle }}>
+                          <span>
+                            {/* Sem isto a comparacao mente calada: dia 31
+                                contra um mes de 30 sempre parece crescimento. */}
+                            {m.cortadoPorSerCurto
+                              ? `só tem ${m.diasComparados} dias — comparado 1 a ${m.diasComparados} dos dois lados`
+                              : m.diasComDado < m.diasComparados
+                              ? `${m.diasComDado} de ${m.diasComparados} dias no cache`
+                              : `mês fechado: ${brl(m.fechado)}`}
+                          </span>
+                          {p != null
+                            ? <span style={{ color: corVar(p), fontWeight: 700 }}>{txtVar(p)}</span>
+                            : <span>sem base</span>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {faturamento.meses.length < 3 && (
+                    <div style={{ padding: "9px 0", borderTop: "1px solid #F0EBDD", ...notaStyle, lineHeight: 1.5 }}>
+                      Aparecem {faturamento.meses.length} {faturamento.meses.length === 1 ? "mês" : "meses"} porque
+                      é o que existe de venda no cache. Vai completar três conforme o histórico crescer.
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+
+          <div style={{ ...cardStyle, marginTop: 10, display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+            <div>
+              <div style={labelStyle}>Previsão pro mês seguinte</div>
+              <div style={valorMedio}>{brl(faturamento.previstoProxMes)}</div>
+            </div>
+            <div style={{ ...notaStyle, maxWidth: 440, lineHeight: 1.5 }}>
+              Média de dia útil ({brl(faturamento.mediaUtil)}) e de fim de semana ({brl(faturamento.mediaFds)}) dos últimos 30 dias
+              {faturamento.diasNaMedia < 30 ? ` — só ${faturamento.diasNaMedia} dias disponíveis no cache` : ""}.
+            </div>
+          </div>
+
+          <div style={{ ...notaStyle, marginTop: 10 }}>
+            O semana a semana do mês está na aba Mês (curva do mês). Linhas de produto, ranking e a “Sem linha definida” estão na aba Produtos.
+          </div>
+        </>
+      ) : null}
+      {botaoAtualizar}
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// Estilos (mesma paleta e mesmos tamanhos do Comercial)
+// ---------------------------------------------------------------------------
 const cardStyle = { background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 12, padding: 14 };
-const valorMedio = { fontSize: 21, fontWeight: 800, color: "#22231F", fontVariantNumeric: "tabular-nums", lineHeight: 1.15 };
+const valorMedio = { fontSize: 22, fontWeight: 800, color: "#22231F", fontVariantNumeric: "tabular-nums", lineHeight: 1.15 };
 const sectionLabel = { fontSize: 12, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: "#8A8778", marginBottom: 8 };
-const labelStyle = { fontSize: 10, color: "#8A8778", textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 };
-const valorGrande = { fontSize: 17, fontWeight: 700, color: "#22231F" };
-const btnPrimary = { background: "#22231F", color: "#F3EFE3", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" };
-const btnGhost = { background: "#FFFFFF", color: "#55534A", border: "1px solid #E8E2D2", borderRadius: 10, padding: "10px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer" };
+const labelStyle = { fontSize: 11, color: "#8A8778", textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 };
+const notaStyle = { fontSize: 12, color: "#8A8778" };
+const btnGhost = { background: "#FFFFFF", color: "#55534A", border: "1px solid #E8E2D2", borderRadius: 10, padding: "10px 14px", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" };
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
-const statusStyle = { display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#8A8778", marginBottom: 12, padding: "0 2px" };
-const dotStyle = { width: 6, height: 6, borderRadius: "50%", flex: "none" };
+const dotStyle = { width: 7, height: 7, borderRadius: "50%", flex: "none" };
 const barraStyle = { height: 7, borderRadius: 99, background: "#E3DDCB", overflow: "hidden", margin: "10px 0 7px" };
 const barraFillStyle = { height: "100%", background: "#22231F", borderRadius: 99, transition: "width .3s" };
 const blocoStyle = { border: "1px solid #E8E2D2", borderRadius: 12, overflow: "hidden", background: "#FFFFFF" };
-const blocoTitulo = { display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "#55534A", padding: "10px 14px", background: "#F6F1E7", borderBottom: "1px solid #E8E2D2" };
+const blocoTitulo = { display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "#55534A", padding: "10px 14px", background: "#F6F1E7", borderBottom: "1px solid #E8E2D2" };
 const nomeStyle = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const posicaoStyle = { width: 20, height: 20, borderRadius: 999, background: "#F6F1E7", color: "#55534A", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 };
-const barraShare = { height: 5, borderRadius: 99, background: "#F0EBDD", overflow: "hidden", margin: "6px 0 5px" };
+const barraShare = { height: 6, borderRadius: 99, background: "#EFE9DA", overflow: "hidden", margin: "6px 0 5px" };
 const barraShareFill = { height: "100%", background: "#22231F", borderRadius: 99 };
-const vazioStyle = { padding: "12px 14px", fontSize: 12, color: "#8A8778" };
-const selectPeriodo = { padding: "6px 8px", borderRadius: 8, border: "1px solid #E8E2D2", fontSize: 12, background: "#FFFFFF", color: "#22231F", flexShrink: 0 };
+const vazioStyle = { padding: "12px 14px", fontSize: 12.5, color: "#8A8778" };
+const chipStyle = (ativo) => ({
+  padding: "6px 12px", borderRadius: 999, fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+  border: ativo ? "1px solid #22231F" : "1px solid #E8E2D2",
+  background: ativo ? "#22231F" : "#FFFFFF", color: ativo ? "#F3EFE3" : "#55534A",
+});
