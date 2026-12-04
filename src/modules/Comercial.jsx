@@ -4,9 +4,10 @@ import {
 } from "lucide-react";
 import { supabase, TABELA_CHECKLIST } from "../lib/supabaseClient";
 import { podeVer } from "../lib/permissoes";
-// O Dashboard deixou de ser um card próprio na tela inicial: ele é a
-// terceira aba daqui. Eram duas portas para a mesma pergunta — "como
-// estão as vendas" — e quem abria uma nunca sabia que a outra existia.
+// O Dashboard deixou de ser um card próprio na tela inicial: ele virou três
+// abas daqui — "Previsão e custos", "Produtos" e "Operação". Eram duas
+// portas para a mesma pergunta — "como estão as vendas" — e quem abria
+// uma nunca sabia que a outra existia.
 import Dashboard from "./DashboardModulo";
 import ComercialLinhaTempo, { ultimoDiaFechado } from "./ComercialLinhaTempo";
 import { MancheteMes, TresPerguntas, CurvaDoMes, LinhasQuePuxaram, Leitura, NoitesDaSemana, montarFrases, Comparando, faixaDatas } from "./ComercialMes";
@@ -713,8 +714,14 @@ function PainelComercial({ dia, mesTotal, onPrevisao, oculto }) {
 const ABAS = [
   { chave: "dia",    label: "Dia" },
   { chave: "mes",    label: "Mês" },
-  { chave: "custos", label: "Previsão e custos", chavePermissao: "dashboard" },
+  // As três abas abaixo são o antigo Dashboard (DashboardModulo.jsx).
+  // Usam a mesma chave "dashboard" de lib/permissoes.js e cargo_permissoes:
+  // quem via o Dashboard vê as três, e não existe chave nova.
+  { chave: "custos",   label: "Previsão e custos", chavePermissao: "dashboard" },
+  { chave: "produtos", label: "Produtos",          chavePermissao: "dashboard" },
+  { chave: "operacao", label: "Operação",          chavePermissao: "dashboard" },
 ];
+const ABAS_DO_DASHBOARD = ["custos", "produtos", "operacao"];
 
 export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, onAba }) {
   // a aba vai para o endereço: recarregar a página volta nela
@@ -804,6 +811,8 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, on
   const abaAtual = abasVisiveis.some((a) => a.chave === aba) ? aba : "dia";
   const subtitulo = abaAtual === "dia" ? formatDiaLabel(dia)
     : abaAtual === "mes" ? "Três meses, linhas, produtos e previsão"
+    : abaAtual === "produtos" ? "Linhas de produto, ranking e o que está sem linha"
+    : abaAtual === "operacao" ? "Faturamento, canais, cancelamentos e checklists"
     : "Faturamento previsto, custos e margem";
 
   return (
@@ -922,10 +931,11 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, on
           )
         )}
 
-        {/* A antiga tela Dashboard, inteira, sem perder nada: carga do
-            histórico, margem de contribuição, desempenho por produto e
-            custos por centro de custo. Só mudou de endereço. */}
-        {abaAtual === "custos" && <Dashboard onVoltar={() => setAba("dia")} />}
+        {/* O antigo Dashboard, em três abas. É UM só Dashboard montado,
+            no mesmo lugar, que recebe qual parte mostrar: trocar entre
+            Previsão e custos, Produtos e Operação não recarrega nada e não
+            interrompe a carga do histórico. */}
+        {ABAS_DO_DASHBOARD.includes(abaAtual) && <Dashboard secao={abaAtual} />}
 
         {/* O relatório do WhatsApp só é montado na aba Dia, mas a previsão
             que entra nele vem do painel do mês. Por isso ele fica montado
