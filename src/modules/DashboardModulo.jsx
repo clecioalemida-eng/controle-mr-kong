@@ -766,6 +766,48 @@ export default function Dashboard({ secao = "custos" }) {
   // chega casada.
   // ------------------------------------------------------------------
   const [ensinando, setEnsinando] = useState(null);
+  // Itens fora do cadastro em que a pessoa disse "já tenho esse prato":
+  // nesses, o seletor volta a ser "É qual prato meu?" em vez de linha.
+  const [jaTenhoPrato, setJaTenhoPrato] = useState(() => new Set());
+  // Recado verde depois de gravar ("Coca Ls zero entrou em Bebidas").
+  const [recadoLinha, setRecadoLinha] = useState("");
+
+  // ------------------------------------------------------------------
+  // Revenda: só escolher a linha
+  //
+  // Coca lata, água, cerveja: o CardápioWeb vende, mas não existe prato no
+  // cadastro, porque revenda não tem ficha técnica. Sem prato não havia
+  // onde gravar a linha, e o item ficava preso na "Sem linha definida".
+  // Agora, escolher a linha cria o item no cadastro (nome e preço da
+  // venda, migração 203: criar_prato_do_vendido), grava a linha e ensina
+  // o nome — a próxima venda já chega na linha certa.
+  // Sem ficha, o item entra na margem com custo zero, como já entrava.
+  // ------------------------------------------------------------------
+  const criarRevendaNaLinha = async (item, linha) => {
+    if (!linha) return;
+    setSalvandoLinha(item.produto);
+    setErroLinha(""); setRecadoLinha("");
+    const preco = item.qtd_atual > 0 ? item.valor_atual / item.qtd_atual : (item.preco_medio || 0);
+    const { data: novoId, error } = await supabase.rpc("criar_prato_do_vendido", {
+      p_nome: item.produto,
+      p_item_id: null,
+      p_preco: round2(preco),
+    });
+    if (error || !novoId) {
+      setSalvandoLinha(null);
+      setErroLinha(
+        /does not exist|schema cache/i.test(error?.message || "")
+          ? "Falta rodar a migração 203 no banco."
+          : (error?.message || "Não deu para criar o item no cadastro.")
+      );
+      return;
+    }
+    const { error: e2 } = await supabase.from("pratos").update({ linha_produto: linha }).eq("id", novoId);
+    setSalvandoLinha(null);
+    if (e2) { setErroLinha(`O item entrou no cadastro, mas a linha não gravou: ${e2.message}`); return; }
+    setRecadoLinha(`“${item.produto}” entrou em ${linha}.`);
+    await buscarProdutos(periodo);
+  };
 
   const ensinarPrato = async (item, pratoId) => {
     if (!pratoId) return;
@@ -915,11 +957,15 @@ export default function Dashboard({ secao = "custos" }) {
                       Escolha a linha aqui mesmo — grava na hora e a lista encolhe na sua frente.
                       Ordenados pelo que mais fatura: o primeiro é o que mais muda o resultado.
                       {foraDoCadastro.length > 0 && (
-                        <> Os <b style={{ color: "#A32D2D" }}>{foraDoCadastro.length} em vermelho</b> o CardápioWeb manda sem código:
-                          aponte o prato que já existe no seu cadastro, e daí em diante toda venda com esse nome cai lá sozinha.</>
+                        <> Os <b style={{ color: "#A32D2D" }}>{foraDoCadastro.length} em vermelho</b> não estão no cadastro de pratos — quase sempre
+                          revenda. Escolher a linha coloca o item no cadastro e daí em diante toda venda com esse nome cai lá sozinha.</>
                       )}
                     </div>
                     {erroLinha && <div style={{ fontSize: 12, color: "#A32D2D", padding: "6px 0" }}>{erroLinha}</div>}
+                    {recadoLinha && !erroLinha && (
+                      <div style={{ fontSize: 12, color: "#2F8F5B", background: "#E7F3EC", border: "1px solid #BFE0CC",
+                                    borderRadius: 8, padding: "7px 10px", margin: "4px 0 6px" }}>✓ {recadoLinha}</div>
+                    )}
                     {semLinhaDetalhe.slice(0, 40).map((p, idx) => (
                       <div key={p.produto} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
                                                     padding: "9px 0", borderTop: idx > 0 ? "1px solid #F0EBDD" : "none" }}>
@@ -927,7 +973,7 @@ export default function Dashboard({ secao = "custos" }) {
                           <div style={{ fontSize: 13, fontWeight: 600, color: "#22231F", ...nomeStyle }}>{p.produto}</div>
                           <div style={{ fontSize: 11.5, color: p.pratoId ? "#8A8778" : "#A32D2D", marginTop: 1 }}>
                             {p.qtd_atual.toLocaleString("pt-BR")} un
-                            {p.pratoId ? "" : (p.sem_codigo ? " · vem sem código do CardápioWeb" : " · fora do cadastro de pratos")}
+                            {p.pratoId ? "" : (p.sem_codigo ? " · vem sem código do CardápioWeb" : " · fora do cadastro (revenda?)")}
                             {p.ensinado && " · casado por você"}
                           </div>
                         </div>
@@ -940,20 +986,44 @@ export default function Dashboard({ secao = "custos" }) {
                             style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E8E2D2",
                                      borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
                                      color: "#22231F", minWidth: 160 }} />
+                        ) : !jaTenhoPrato.has(p.produto) ? (
+                          /* Fora do cadastro: o normal é revenda (Coca lata,
+                             água). Escolher a linha cria o item e grava. */
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                            <SeletorLinha valor="" linhas={LINHAS_PRODUTO} onCriada={lembrarLinha}
+                              disabled={salvandoLinha === p.produto}
+                              vazio={salvandoLinha === p.produto ? "salvando…" : "Escolher linha…"}
+                              onEscolher={(l) => l && criarRevendaNaLinha(p, l)}
+                              style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E8E2D2",
+                                       borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
+                                       color: "#22231F", minWidth: 190 }} />
+                            <button onClick={() => setJaTenhoPrato((s0) => new Set(s0).add(p.produto))}
+                              style={{ background: "none", border: "none", padding: 0, font: "inherit", fontSize: 11.5,
+                                       color: "#8A6A0F", fontWeight: 700, cursor: "pointer" }}>
+                              já tenho esse prato no cadastro
+                            </button>
+                          </div>
                         ) : (
-                          /* Item sem dono. O seletor lista os SEUS pratos,
-                             nao linhas: a pergunta aqui e "isso e qual prato
-                             seu?", e a resposta vale pra sempre. */
-                          <select defaultValue="" disabled={ensinando === p.produto}
-                            onChange={(e) => ensinarPrato(p, e.target.value)}
-                            style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E1C6C6",
-                                     borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
-                                     color: "#22231F", minWidth: 190 }}>
-                            <option value="">{ensinando === p.produto ? "gravando…" : "É qual prato meu?"}</option>
-                            {pratosOrdenados.map((pr) => (
-                              <option key={pr.id} value={pr.id}>{pr.nome}{pr.linha_produto ? ` · ${pr.linha_produto}` : ""}</option>
-                            ))}
-                          </select>
+                          /* "Já tenho esse prato": o seletor lista os SEUS
+                             pratos, e a resposta vale pra sempre — sem criar
+                             um item repetido no cadastro. */
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                            <select defaultValue="" disabled={ensinando === p.produto}
+                              onChange={(e) => ensinarPrato(p, e.target.value)}
+                              style={{ padding: "7px 8px", fontSize: 12, border: "1px solid #E1C6C6",
+                                       borderRadius: 8, background: "#FFFFFF", fontFamily: "inherit",
+                                       color: "#22231F", minWidth: 190 }}>
+                              <option value="">{ensinando === p.produto ? "gravando…" : "É qual prato meu?"}</option>
+                              {pratosOrdenados.map((pr) => (
+                                <option key={pr.id} value={pr.id}>{pr.nome}{pr.linha_produto ? ` · ${pr.linha_produto}` : ""}</option>
+                              ))}
+                            </select>
+                            <button onClick={() => setJaTenhoPrato((s0) => { const n = new Set(s0); n.delete(p.produto); return n; })}
+                              style={{ background: "none", border: "none", padding: 0, font: "inherit", fontSize: 11.5,
+                                       color: "#8A6A0F", fontWeight: 700, cursor: "pointer" }}>
+                              não tenho, é revenda: escolher a linha
+                            </button>
+                          </div>
                         )}
                       </div>
                     ))}
