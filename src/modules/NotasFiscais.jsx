@@ -9,6 +9,8 @@ import { useParecidos, AvisoParecidos, EscolherTipo, esquecerInsumos } from "./A
 import { buscarCentrosDespesa } from "../lib/centrosCusto";
 import NovoCentro from "./NovoCentro";
 import { buscarEmbalagens, embalagemProvavel, converter, textoEmbalagem } from "../lib/embalagens";
+import { confirmarNota } from "../lib/confirmarNota";
+import TriagemNotas from "./TriagemNotas";
 const UNIDADES = ["un", "g", "kg", "ml", "l"];
 // Para onde vai o item de nota que NÃO é insumo (migração 171).
 //
@@ -1045,6 +1047,14 @@ export default function NotasFiscais() {
             </>
           )}
         </div>
+      )}
+
+      {/* Triagem (05/12/2026): separa as pendentes em prontas, falta pouco
+          e olhe antes, e confirma as prontas daqui mesmo. */}
+      {!carregando && (
+        <TriagemNotas documentos={documentos}
+          onAbrir={(d) => { setDocumentoAtual(d); setTela("conferencia"); }}
+          onMudou={carregar} onExcluir={excluirDocumento} />
       )}
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
@@ -2113,94 +2123,13 @@ function Conferencia({ documento, onVoltar }) {
     if (implausiveis.length > 0) { setErro("Tem item com valor implausível — ajuste a embalagem ou marque \"conferi, está certo\" antes de confirmar."); return; }
     setSalvando(true);
     setErro("");
-    const { data: userData } = await supabase.auth.getUser();
-    for (const item of itens) {
-      // Não é insumo: não entra no estoque nem ensina sinônimo. O valor
-      // vai pra Contas a Pagar, no centro de custo escolhido, logo abaixo.
-      if (!item.insumo_id) continue;
-      // grava a movimentação de entrada no estoque
-      const { error: errMov } = await supabase.from("movimentacoes_estoque").insert({
-        insumo_id: item.insumo_id,
-        tipo: "compra",
-        quantidade: item.quantidade,
-        preco_unitario: item.preco_unitario,
-        fornecedor: documento.fornecedor || null,
-        forma_pagamento: formaPagamento,
-        documento_compra_id: documento.id,
-        criado_por: userData?.user?.id,
-      });
-      if (errMov) { setErro(errMov.message); setSalvando(false); return; }
-      // O custo do insumo NÃO é mais atualizado aqui.
-      //
-      // Quem faz isso agora é um gatilho no banco (migração 152), e ele
-      // obedece à origem declarada de cada insumo: "segue a nota" atualiza,
-      // "média 90 dias" recalcula, "manual" não encosta. A conta de
-      // insumo composto continua intocada, como já era.
-      //
-      // O motivo de ter saído daqui é simples: enquanto esta linha
-      // existisse, confirmar uma nota passava por cima de um preço travado
-      // em manual — e o travado em manual é justamente o ovo, a embalagem
-      // rateada, tudo que a nota descreve numa unidade e a ficha usa em
-      // outra. Regra que mora no cliente é regra que uma tela esquece.
-      // aprende o sinônimo, se o nome lido for diferente do nome do insumo
-      const insumoVinculado = insumos.find((i) => i.id === item.insumo_id);
-      if (insumoVinculado && insumoVinculado.nome.trim().toLowerCase() !== item.nome_lido.trim().toLowerCase()) {
-        await supabase.from("insumo_sinonimos").insert({ nome_variante: item.nome_lido, insumo_id: item.insumo_id }).select();
-      }
-    }
-    // O valor do cabeçalho passa a ser a soma dos itens conferidos.
-    // Antes, o número que a IA leu da nota ficava para sempre no
-    // documento, mesmo depois de você corrigir os itens — e a lista
-    // mostrava um valor que não correspondia a nada (a nota da SIBELY
-    // aparecia como R$ 539.600 sendo que valeu R$ 549,40).
-    const valorConferido = round2(itens.reduce((s, it) => s + it.quantidade * it.preco_unitario, 0));
-    await supabase.from("documentos_compra").update({
-      status: "confirmado",
-      confirmado_em: new Date().toISOString(),
-      valor_total: valorConferido,
-    }).eq("id", documento.id);
-    // Toda nota confirmada vira um registro em Contas a Pagar — pago ou a
-    // pagar, mas sempre lá, pra ter o valor de toda compra num lugar só.
-    // Boleto entra como pendente (com vencimento); pix/débito/crédito
-    // entra já como pago (foi pago na hora da compra).
-    {
-      const ehBoleto = formaPagamento === "boleto";
-      // Boleto: a data que você digitou. Pago na hora: a data da nota
-      // (ou hoje, se a nota não trouxer data) — porque o dinheiro saiu
-      // quando a compra aconteceu, não quando a nota foi conferida.
-      const dataDaNota = documento.data_documento || new Date().toISOString().slice(0, 10);
-      const vencimento = ehBoleto ? (vencimentoBoleto || dataDaNota) : dataDaNota;
-      // Uma linha por centro de custo, todas ligadas à mesma nota: o DRE
-      // lê o centro de cada linha, então uma linha só jogaria o compressor
-      // em "insumos". Nota só de insumo continua gerando uma linha, igual
-      // a antes. O "não é produto" entra no maior grupo.
-      const nomeForn = fornecedorAtual.nome || "fornecedor não identificado";
-      const maiorIdx = reparticao.lista.reduce((m, g, i, arr) => (g.valor > arr[m].valor ? i : m), 0);
-      const linhas = reparticao.lista.map((g, i) => {
-        const valor = round2(g.valor + (i === maiorIdx ? reparticao.semGrupo : 0));
-        return {
-          documento_compra_id: documento.id,
-          fornecedor_id: fornecedorAtual.id,
-          fornecedor_nome: fornecedorAtual.nome,
-          descricao: g.centro === "insumos"
-            ? `Nota fiscal — ${nomeForn}`
-            : `Nota fiscal — ${nomeForn} · ${rotuloDestino(g.centro)}`,
-          valor_total: valor,
-          valor_pago: ehBoleto ? 0 : valor,
-          status: ehBoleto ? "pendente" : "pago",
-          forma_pagamento: formaPagamento,
-          categoria: "compra",
-          centro_custo: g.centro,
-          data_compra: documento.data_documento || new Date().toISOString().slice(0, 10),
-          data_vencimento: vencimento,
-          // Sempre dia 1: guardar 20/08 e 31/08 como competencias diferentes
-          // criaria dois "agostos" que nao somam juntos em lugar nenhum.
-          competencia: competencia ? `${competencia}-01` : null,
-          criado_por: userData?.user?.id,
-        };
-      });
-      if (linhas.length > 0) await supabase.from("contas_pagar").insert(linhas);
-    }
+    // O confirmar mora em lib/confirmarNota.js: a triagem da lista usa o
+    // mesmo, para as duas telas fazerem exatamente a mesma coisa.
+    const r = await confirmarNota({
+      documento, itens, insumos, formaPagamento, vencimentoBoleto, competencia,
+      fornecedor: fornecedorAtual, rotuloDestino,
+    });
+    if (r.erro) { setErro(r.erro); setSalvando(false); return; }
     setSalvando(false);
     onVoltar();
   };
