@@ -5,7 +5,7 @@ Complementa o `HANDOFF.md` (22/08/2026), que continua válido para
 Financeiro, Supply Chain, Permissões e Notas Fiscais — mas é anterior ao
 CRM de WhatsApp e não fala dele.
 
-Última atualização: 29/10/2026.
+Última atualização: 05/12/2026.
 
 ---
 
@@ -105,11 +105,17 @@ o Clécio cola direto no Supabase.
 
 ## 5. Regras de negócio do Mr. Kong
 
-- **Dia operacional**: 17h às 3h do dia seguinte, e vale pelo dia em que
-  ABRIU (sábado 17h–domingo 3h conta como sábado). Vale para faturamento e
-  para o checklist. No SQL:
+- **Dia operacional (a noite)**: 17h às 04h do dia seguinte, e vale pelo
+  dia em que ABRIU (sábado 17h–domingo 04h conta como sábado). O corte é às
+  **05h**: pedido até 04h59 é da noite anterior. Vale para faturamento,
+  itens vendidos, baixa por venda, CMV e checklist. No SQL:
   `crm_dia_operacional(ts) = ((ts at tz 'America/Sao_Paulo') - 5h)::date`
-- **Horário**: abre 17h, fecha 2h (3h no sábado), **fechado às
+- **`pedidos_cache.dia` é a noite**, não a data do relógio (migração 227,
+  05/12/2026). O robô `sincronizar-vendas-diarias` baixa de D 05:00 até
+  D+1 04:59 e roda às 05:30 (08:30 UTC); a base do CRM às 05:45 e a baixa
+  por venda às 06:00, sempre depois dele. Nenhum robô que leia vendas pode
+  rodar antes das 05:30.
+- **Horário**: abre 17h e vai até as 04h da manhã, **fechado às
   segundas-feiras**, cozinha para 30 min antes.
 - **Promoções fixas**: terça, batata M grátis na compra de lanche;
   quarta, "Quarta em dobro do Sagui" (qualquer sanduíche ganha um Sagui);
