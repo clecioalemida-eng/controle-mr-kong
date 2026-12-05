@@ -2089,7 +2089,6 @@ function Conferencia({ documento, onVoltar }) {
       .sort((a, b) => (a.centro === "insumos" ? -1 : b.centro === "insumos" ? 1 : b.valor - a.valor));
     return { lista, semGrupo };
   }, [itens]);
-  const temNaoInsumo = itens.some((it) => it.despesa_centro);
   const algumaUnidadeDivergente = itens.some((it) => {
     const ins = insumos.find((i) => i.id === it.insumo_id);
     return ins && ins.unidade !== it.unidade;
@@ -2652,10 +2651,11 @@ function Conferencia({ documento, onVoltar }) {
           {itens.length === 0 && <div style={{ fontSize: 13, color: "#8A8778" }}>Nenhum item lido nesse documento.</div>}
         </div>
       )}
-      {/* Como a nota se reparte no financeiro. Só aparece quando tem item
-          "não é insumo" — nota só de insumo continua igual a antes, uma
-          linha só em Contas a Pagar. */}
-      {temNaoInsumo && !carregando && (() => {
+      {/* Como a nota se reparte no financeiro, com o total. Até 05/12/2026
+          só aparecia quando tinha item "não é insumo"; agora aparece sempre,
+          porque o total dos itens contra o total lido da nota é a conferência
+          mais rápida que existe: se bate, não faltou item nem desconto. */}
+      {itens.length > 0 && !carregando && (() => {
         const totalItens = round2(itens.reduce((s, it) => s + (it.quantidade || 0) * (it.preco_unitario || 0), 0));
         const lido = Number(documento.valor_total) || 0;
         const bate = !lido || Math.abs(lido - totalItens) < 0.05;
