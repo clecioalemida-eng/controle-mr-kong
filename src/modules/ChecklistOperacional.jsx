@@ -1,5 +1,5 @@
 // ===== ChecklistOperacional.jsx =====
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   CheckCircle2, XCircle, Clock, AlertTriangle, ChevronLeft,
   LayoutDashboard, Flame, Wine, CircleDollarSign, Utensils, ClipboardList,
@@ -60,14 +60,53 @@ function formatDiaLabel(dateStr) {
   const dt = new Date(y, m - 1, d);
   return dt.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
 }
-// Abertura (entrada): das 17h às 20h. Fechamento (saída): das 23h às 04h.
+// Abertura (entrada): das 17h às 20h. Fechamento (saída): das 23h30 às
+// 04h30 — a casa vai até as 04h, e meia hora de folga é para quem fecha às
+// 4h em ponto e ainda está terminando (decisão do Clécio em 05/12/2026).
 function podePreencher(etapa) {
   const agora = new Date();
   const h = agora.getHours();
   const minutos = h * 60 + agora.getMinutes();
   if (etapa === "abertura") return minutos >= 17 * 60 && minutos < 20 * 60;
-  if (etapa === "fechamento") return minutos >= 23 * 60 || minutos < 4 * 60;
+  if (etapa === "fechamento") return minutos >= 23 * 60 + 30 || minutos < 4 * 60 + 30;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Rascunho (migração 228)
+//
+// Até 05/12/2026 o checklist só gravava no botão do fim, com tudo marcado.
+// Quem marcava e saía perdia tudo — e o pessoal jurava que tinha feito.
+// Agora cada toque é guardado: no banco (checklist_rascunhos, que outra
+// pessoa do mesmo setor também vê) e no próprio celular, para o caso de o
+// login ter caído ou a internet falhar. Concluir continua sendo o que vale
+// para o painel.
+// ---------------------------------------------------------------------------
+const TABELA_RASCUNHO = "checklist_rascunhos";
+function chaveLocal(dia, dept, etapa) { return `checklist:${dia}:${dept}:${etapa}`; }
+function lerLocal(chave) {
+  try { const x = window.localStorage.getItem(chave); return x ? JSON.parse(x) : null; } catch { return null; }
+}
+function gravarLocal(chave, valor) {
+  try { window.localStorage.setItem(chave, JSON.stringify(valor)); } catch { /* sem espaço: segue só no banco */ }
+}
+function apagarLocal(chave) {
+  try { window.localStorage.removeItem(chave); } catch { /* nada */ }
+}
+function horaCurta(d) {
+  const x = d instanceof Date ? d : new Date(d);
+  return `${pad(x.getHours())}:${pad(x.getMinutes())}`;
+}
+// Erro do banco em português de gente: o texto técnico não diz o que fazer.
+function erroLegivel(e) {
+  const t = String(e?.message || e || "");
+  if (/row-level security|JWT|jwt|not authenticated|401|403|permission/i.test(t)) {
+    return "Não foi guardado: você saiu do sistema. Entre de novo — o que você marcou continua aqui neste celular.";
+  }
+  if (/Failed to fetch|NetworkError|Load failed|network/i.test(t)) {
+    return "Não foi guardado: sem internet agora. O que você marcou continua aqui neste celular; tente de novo quando a internet voltar.";
+  }
+  return `Não foi guardado: ${t}`;
 }
 function useIsAdmin() {
   const [isAdmin, setIsAdmin] = useState(null);
@@ -93,6 +132,9 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
   const [salvando, setSalvando] = useState(false);
   const [carregandoItem, setCarregandoItem] = useState(false);
   const [jaEnviado, setJaEnviado] = useState(false);
+  // "Guardado às 01:42": { quando, guardando, erro }
+  const [guardado, setGuardado] = useState({ quando: null, guardando: false, erro: "" });
+  const [mudou, setMudou] = useState(0); // conta os toques ainda não guardados
   const [modoTeste, setModoTeste] = useState(false);
   const [erro, setErro] = useState("");
   const [itensDb, setItensDb] = useState({}); // departamento -> turno -> [texto, ...] (ordenado)
@@ -154,6 +196,8 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
     setItens({});
     setObsItens({});
     setObsTurno("");
+    setGuardado({ quando: null, guardando: false, erro: "" });
+    setMudou(0);
     setCarregandoItem(true);
     setTela("checklist");
     const { data, error } = await supabase
@@ -170,16 +214,73 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
       setObsItens(data.observacoes_itens || {});
       setObsTurno(data.observacao || "");
       setJaEnviado(true);
+    } else {
+      // Ainda não concluído: continua do rascunho — o do banco (que pode ser
+      // de outra pessoa do setor) ou, se não houver, o deste celular.
+      const { data: r } = await supabase.from(TABELA_RASCUNHO)
+        .select("itens, observacoes_itens, observacao, atualizado_em, atualizado_por")
+        .eq("dia_operacional", opDate).eq("departamento", deptKey).eq("etapa", etapa)
+        .maybeSingle();
+      const local = lerLocal(chaveLocal(opDate, deptKey, etapa));
+      const usarLocal = local && (!r || new Date(local.atualizado_em) > new Date(r.atualizado_em));
+      const base = usarLocal ? local : r;
+      if (base) {
+        setItens(base.itens || {});
+        setObsItens(base.observacoes_itens || {});
+        setObsTurno(base.observacao || "");
+        setGuardado({ quando: base.atualizado_em, guardando: false, erro: "", por: base.atualizado_por });
+        // o que só existia no celular sobe para o banco no primeiro toque
+        if (usarLocal) setMudou(1);
+      }
     }
     setCarregandoItem(false);
   };
   const marcarItem = (itemLabel, status) => {
     setItens((prev) => ({ ...prev, [itemLabel]: status }));
+    setMudou((n) => n + 1);
   };
   const listaItensAtual = deptAtual && etapaAtual ? (itensDb[deptAtual]?.[etapaAtual] || []) : [];
   const totalItens = listaItensAtual.length;
   const totalPreenchidos = listaItensAtual.filter((i) => itens[i]).length;
   const completo = totalItens > 0 && totalPreenchidos === totalItens;
+  // Guarda cada toque, 0,7 s depois do último: no celular na hora, e no
+  // banco. Checklist já concluído é atualizado direto (se continuar completo).
+  const ultimoGuardado = useRef(0);
+  useEffect(() => {
+    if (!mudou || tela !== "checklist" || !deptAtual || !etapaAtual) return undefined;
+    const chave = chaveLocal(opDate, deptAtual, etapaAtual);
+    const agora = new Date().toISOString();
+    gravarLocal(chave, { itens, observacoes_itens: obsItens, observacao: obsTurno, atualizado_em: agora });
+    const vez = mudou;
+    const t = setTimeout(async () => {
+      setGuardado((g) => ({ ...g, guardando: true }));
+      let error = null;
+      if (jaEnviado) {
+        if (!completo) { setGuardado((g) => ({ ...g, guardando: false })); return; }
+        ({ error } = await supabase.from(TABELA_CHECKLIST).upsert({
+          dia_operacional: opDate, departamento: deptAtual, etapa: etapaAtual, responsavel: nomeUsuario,
+          itens, observacao: obsTurno.trim() || null, observacoes_itens: obsItens,
+          completado_em: new Date().toISOString(),
+        }, { onConflict: "dia_operacional,departamento,etapa" }));
+      } else {
+        ({ error } = await supabase.from(TABELA_RASCUNHO).upsert({
+          dia_operacional: opDate, departamento: deptAtual, etapa: etapaAtual,
+          itens, observacoes_itens: obsItens, observacao: obsTurno.trim() || null,
+          atualizado_por: nomeUsuario, atualizado_em: agora,
+        }, { onConflict: "dia_operacional,departamento,etapa" }));
+        // Sem a migração 228 a tabela não existe: fica guardado só no celular,
+        // sem alarme (o concluir continua funcionando como antes).
+        if (error && /does not exist|schema cache|Could not find/i.test(error.message || "")) error = null;
+      }
+      if (vez < ultimoGuardado.current) return;
+      ultimoGuardado.current = vez;
+      setGuardado(error
+        ? { quando: null, guardando: false, erro: erroLegivel(error) }
+        : { quando: agora, guardando: false, erro: "" });
+    }, 700);
+    return () => clearTimeout(t);
+  }, [mudou]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const salvarChecklist = async () => {
     if (!completo) {
       setErro(`Preencha todos os itens (${totalPreenchidos}/${totalItens}) antes de salvar.`);
@@ -211,9 +312,15 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
       { onConflict: "dia_operacional,departamento,etapa" }
     );
     if (error) {
-      setErro("Não foi possível salvar: " + error.message);
+      setErro(erroLegivel(error));
     } else {
       setJaEnviado(true);
+      setMudou(0);
+      setGuardado({ quando: new Date().toISOString(), guardando: false, erro: "" });
+      // concluído: o rascunho não serve mais, nem aqui nem no banco
+      apagarLocal(chaveLocal(opDate, deptAtual, etapaAtual));
+      await supabase.from(TABELA_RASCUNHO).delete()
+        .eq("dia_operacional", opDate).eq("departamento", deptAtual).eq("etapa", etapaAtual);
     }
     setSalvando(false);
   };
@@ -336,13 +443,27 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
             <Clock size={16} />
             {etapaAtual === "abertura"
               ? "O preenchimento de abertura só é liberado das 17h às 20h."
-              : "O preenchimento de fechamento só é liberado das 23h às 04h."}
+              : "O preenchimento de fechamento só é liberado das 23h30 às 04h30."}
           </div>
         ) : (
           <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div style={{ fontSize: 13, color: "#8A8778" }}>{totalPreenchidos}/{totalItens} itens</div>
-              {jaEnviado && <div style={{ display: "flex", alignItems: "center", gap: 4, color: "#2F8F5B", fontSize: 13, fontWeight: 600 }}><CheckCircle2 size={15} /> Enviado</div>}
+            {/* O que já está guardado. É isto que faltava: a pessoa marcava e
+                não sabia se tinha ficado registrado. */}
+            <div style={{
+              display: "flex", alignItems: "center", gap: 7, marginBottom: 12, padding: "8px 11px", borderRadius: 9, fontSize: 12.5,
+              ...(guardado.erro ? { background: "#FDECEA", color: "#A32D2D", border: "1px solid #F0C0B8" }
+                : jaEnviado ? { background: "#E4F2E9", color: "#27500A", border: "1px solid #BFE3CD" }
+                : guardado.quando ? { background: "#EEF5EF", color: "#2F6B45", border: "1px solid #CFE5D6" }
+                : { background: "#F7F3E9", color: "#6B685C", border: "1px solid #E8E2D2" }),
+            }}>
+              {guardado.erro ? <AlertTriangle size={15} style={{ flexShrink: 0 }} /> : guardado.guardando ? <Loader2 size={15} /> : <CheckCircle2 size={15} style={{ flexShrink: 0 }} />}
+              <span>
+                {guardado.erro ? guardado.erro
+                  : guardado.guardando ? "Guardando…"
+                  : jaEnviado ? `Concluído${guardado.quando ? ` · atualizado às ${horaCurta(guardado.quando)}` : ""} · ${totalPreenchidos} de ${totalItens}`
+                  : guardado.quando ? `Guardado às ${horaCurta(guardado.quando)}${guardado.por && guardado.por !== nomeUsuario ? ` por ${guardado.por}` : ""} · ${totalPreenchidos} de ${totalItens} marcados`
+                  : `Cada toque fica guardado · ${totalPreenchidos} de ${totalItens} marcados`}
+              </span>
             </div>
             <div style={{ display: "grid", gap: 8 }}>
               {listaItensAtual.map((item) => {
@@ -374,7 +495,7 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
                         </div>
                         <textarea
                           value={obsItens[item] || ""}
-                          onChange={(e) => setObsItens((o) => ({ ...o, [item]: e.target.value }))}
+                          onChange={(e) => { setObsItens((o) => ({ ...o, [item]: e.target.value })); setMudou((n) => n + 1); }}
                           rows={2}
                           placeholder="Ex: freezer 2 marcando -8°C, avisei o Marcelo"
                           style={{
@@ -399,7 +520,7 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
               </div>
               <textarea
                 value={obsTurno}
-                onChange={(e) => setObsTurno(e.target.value)}
+                onChange={(e) => { setObsTurno(e.target.value); setMudou((n) => n + 1); }}
                 rows={2}
                 placeholder="Alguma coisa que valha registrar…"
                 style={{
@@ -409,11 +530,24 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
                 }} />
             </div>
 
-            {erro && <div style={{ color: "#C4432B", fontSize: 13, marginTop: 10 }}>{erro}</div>}
-            <button onClick={salvarChecklist} disabled={salvando} style={{ ...btnPrimary, marginTop: 16, width: "100%" }}>
-              {salvando ? <Loader2 size={16} /> : <CheckCircle2 size={16} />}
-              {jaEnviado ? "Atualizar checklist" : "Salvar checklist"}
-            </button>
+            {/* Barra presa embaixo: o progresso e o Concluir sempre à vista,
+                sem precisar rolar até o fim da lista. */}
+            <div style={{ position: "sticky", bottom: 0, marginTop: 16, paddingTop: 10, paddingBottom: 10,
+                          background: "#F3EFE3", borderTop: "1px solid #E8E2D2" }}>
+              {erro && <div style={{ color: "#A32D2D", background: "#FDECEA", border: "1px solid #F0C0B8", borderRadius: 8,
+                                     padding: "7px 10px", fontSize: 13, marginBottom: 8 }}>{erro}</div>}
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#8A8778", marginBottom: 5 }}>
+                <span>{totalPreenchidos} de {totalItens}</span>
+                <span>{completo ? "tudo marcado" : `faltam ${totalItens - totalPreenchidos}`}</span>
+              </div>
+              <div style={{ height: 6, background: "#E8E2D2", borderRadius: 3, marginBottom: 9 }}>
+                <div style={{ width: `${totalItens ? Math.round((totalPreenchidos / totalItens) * 100) : 0}%`, height: 6, background: "#2F8F5B", borderRadius: 3 }} />
+              </div>
+              <button onClick={salvarChecklist} disabled={salvando} style={{ ...btnPrimary, width: "100%", opacity: completo ? 1 : 0.55 }}>
+                {salvando ? <Loader2 size={16} /> : <CheckCircle2 size={16} />}
+                {jaEnviado ? "Atualizar checklist" : etapaAtual === "abertura" ? "Concluir abertura" : "Concluir fechamento"}
+              </button>
+            </div>
           </>
         )}
       </Shell>
