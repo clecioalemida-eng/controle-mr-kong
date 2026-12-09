@@ -7,10 +7,13 @@
 //   * painel_operacao (migração 190): faturamento, canais, cancelamentos,
 //     checklists e setores
 //   * desempenho_linhas (migração 079): faturamento por linha de produto
-// As duas leem o cache de pedidos, que o robô grava de madrugada. Por isso
+//   * painel_ritmo e painel_ritmo_pedidos (migração 230): "Ritmo da
+//     semana" — entregas e cancelamentos por dia da semana, horário de
+//     pico da entrega e do salão, e a planilha com todos os pedidos
+// Todas leem o cache de pedidos, que o robô grava de madrugada. Por isso
 // o período termina na noite de ontem.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2, TrendingUp, TrendingDown, ChevronDown, ChevronRight } from "lucide-react";
+import { AlertTriangle, Loader2, TrendingUp, TrendingDown, ChevronDown, ChevronRight, Download } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 
 // ---------------------------------------------------------------------------
@@ -51,7 +54,7 @@ function janelas(modo) {
       comparado: "mesmos dias do mês passado",
     };
   }
-  const n = modo === "7" ? 7 : 30;
+  const n = modo === "7" ? 7 : modo === "90" ? 90 : 30;
   return {
     ini: somarDias(hoje, -n), fim: somarDias(hoje, -1),
     iniAnt: somarDias(hoje, -2 * n), fimAnt: somarDias(hoje, -n - 1),
@@ -197,6 +200,273 @@ function BarraChecklist({ noHorario, fora, esperado }) {
 }
 
 // ---------------------------------------------------------------------------
+// Ritmo da semana
+// ---------------------------------------------------------------------------
+// Dia da semana como vem do banco: 1 = segunda … 7 = domingo.
+const NOME_DIA = { 1: "Seg", 2: "Ter", 3: "Qua", 4: "Qui", 5: "Sex", 6: "Sáb", 7: "Dom" };
+const NOME_DIA_LONGO = { 1: "Segunda", 2: "Terça", 3: "Quarta", 4: "Quinta", 5: "Sexta", 6: "Sábado", 7: "Domingo" };
+// Horas da noite, na ordem em que acontecem (17h até 04h).
+const HORAS_NOITE = [17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4];
+const CANAIS_ENTREGA = [["Delivery próprio", "#2A78D6"], ["iFood", "#E5484D"], ["Keeta", "#F2B233"]];
+const NOME_GRUPO = { entrega: "Entrega", salao: "Salão", retirada: "Retirada" };
+
+function num1(v) { return (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
+function diaSemanaDe(iso) {
+  const [a, m, d] = String(iso).split("-").map(Number);
+  const w = new Date(a, m - 1, d).getDay();
+  return w === 0 ? 7 : w;
+}
+function dataBRAno(iso) { const [a, m, d] = String(iso).split("-"); return `${d}/${m}/${a}`; }
+// Mistura a cor com branco: a = 0 é branco, a = 1 é a cor cheia.
+function tom(hex, a) {
+  const c = hex.replace("#", "").match(/\w\w/g).map((h) => parseInt(h, 16));
+  return `rgb(${c.map((v) => Math.round(255 + (v - 255) * a)).join(",")})`;
+}
+
+// Mapa de calor dia da semana × hora: média de pedidos por noite.
+function MapaCalor({ grupo, ritmo, dias, noites, cor }) {
+  const m = useMemo(() => {
+    const qtd = {};
+    let total = 0, madrugada = 0, fora = 0;
+    const porHora = {};
+    (ritmo.por_hora || []).forEach((x) => {
+      if (x.grupo !== grupo) return;
+      const n = Number(x.qtd) || 0;
+      total += n;
+      if (!HORAS_NOITE.includes(x.hora)) { fora += n; return; }
+      qtd[`${x.dia_semana}|${x.hora}`] = n;
+      porHora[x.hora] = (porHora[x.hora] || 0) + n;
+      if (x.hora <= 4) madrugada += n;
+    });
+    const cel = {};
+    let max = 0, melhor = null;
+    dias.forEach((d) => HORAS_NOITE.forEach((h) => {
+      const q = qtd[`${d}|${h}`] || 0;
+      const media = noites[d] ? q / noites[d] : null;
+      cel[`${d}|${h}`] = { q, media };
+      if (media != null && media > max) { max = media; melhor = { d, h, media }; }
+    }));
+    const totalNoites = dias.reduce((s, d) => s + (noites[d] || 0), 0);
+    let pico = null;
+    HORAS_NOITE.forEach((h) => {
+      const media = totalNoites ? (porHora[h] || 0) / totalNoites : 0;
+      if (!pico || media > pico.media) pico = { h, media };
+    });
+    return { cel, max, melhor, pico, total, madrugada, fora };
+  }, [grupo, ritmo, dias, noites]);
+
+  if (!m.total) return <div style={{ fontSize: 12, color: "#8A8778" }}>Nenhum pedido no período.</div>;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        {m.pico && <span style={chipStyle}>Pico da semana <b>{m.pico.h}h–{(m.pico.h + 1) % 24}h</b> · {num1(m.pico.media)} por noite</span>}
+        {m.melhor && <span style={chipStyle}>Mais cheio <b>{NOME_DIA_LONGO[m.melhor.d]} {m.melhor.h}h</b> · {num1(m.melhor.media)}</span>}
+        <span style={chipStyle}>Depois da meia-noite <b>{Math.round((m.madrugada / m.total) * 100)}%</b></span>
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ borderCollapse: "separate", borderSpacing: 3, fontSize: 11, width: "100%", minWidth: 480 }}>
+          <thead>
+            <tr>
+              <th />
+              {HORAS_NOITE.map((h) => <th key={h} style={{ color: "#8A8778", fontWeight: 500, padding: 2 }}>{h}h</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {dias.map((d) => (
+              <tr key={d}>
+                <td style={{ color: "#8A8778", paddingRight: 6 }}>{NOME_DIA[d]}</td>
+                {HORAS_NOITE.map((h) => {
+                  const c = m.cel[`${d}|${h}`];
+                  if (c.media == null) return <td key={h} style={{ height: 28, borderRadius: 5, background: "#F6F3EA" }} />;
+                  const a = m.max ? 0.06 + 0.94 * (c.media / m.max) : 0;
+                  return (
+                    <td key={h} title={`${NOME_DIA_LONGO[d]} · ${h}h · média ${num1(c.media)} · total ${c.q} em ${noites[d]} noites`}
+                        style={{ height: 28, borderRadius: 5, textAlign: "center", fontWeight: 600, fontVariantNumeric: "tabular-nums",
+                                 background: tom(cor, a), color: a > 0.55 ? "#FFFFFF" : "#22231F" }}>
+                      {c.media >= 0.5 ? num1(c.media) : ""}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#8A8778", marginTop: 6, flexWrap: "wrap" }}>
+        menos <span style={{ width: 100, height: 8, borderRadius: 4, background: `linear-gradient(90deg, ${tom(cor, 0.06)}, ${cor})` }} /> mais
+        {m.fora > 0 && <span style={{ marginLeft: 8 }}>· {m.fora} pedidos fora das 17h–04h não entram no mapa</span>}
+      </div>
+    </div>
+  );
+}
+
+function RitmoDaSemana({ ritmo, cancelados, modo, onBaixar, baixando }) {
+  const [diaAberto, setDiaAberto] = useState(null);
+
+  const r = useMemo(() => {
+    const noites = {};
+    (ritmo.noites || []).forEach((n) => { noites[n.dia_semana] = Number(n.qtd) || 0; });
+    // Segunda só aparece se a casa abriu em alguma (feriado).
+    const dias = [1, 2, 3, 4, 5, 6, 7].filter((d) => d !== 1 || noites[1] > 0);
+
+    const ent = {}, canc = {};
+    dias.forEach((d) => { ent[d] = {}; canc[d] = { fechados: 0, cancelados: 0, valor: 0 }; });
+    (ritmo.por_dia || []).forEach((x) => {
+      const d = x.dia_semana;
+      if (!canc[d]) return;
+      ent[d][x.canal] = (ent[d][x.canal] || 0) + (Number(x.fechados) || 0);
+      canc[d].fechados += Number(x.fechados) || 0;
+      canc[d].cancelados += Number(x.cancelados) || 0;
+      canc[d].valor += Number(x.valor_cancelado) || 0;
+    });
+
+    const barras = dias.map((d) => {
+      const partes = CANAIS_ENTREGA.map(([k, cor]) => ({ canal: k, cor, media: noites[d] ? (ent[d][k] || 0) / noites[d] : 0 }));
+      return { d, partes, total: partes.reduce((s, p) => s + p.media, 0), noites: noites[d] || 0 };
+    });
+    const maxBarra = Math.max(0.1, ...barras.map((b) => b.total));
+    const melhorEnt = barras.reduce((a, b) => (b.total > (a?.total || 0) ? b : a), null);
+
+    const linhasCanc = dias.map((d) => {
+      const x = canc[d];
+      const base = x.fechados + x.cancelados;
+      return { d, ...x, taxa: base ? (x.cancelados / base) * 100 : null };
+    });
+    const maxTaxa = Math.max(0.1, ...linhasCanc.map((l) => l.taxa || 0));
+    const piorCanc = linhasCanc.reduce((a, b) => ((b.taxa || 0) > (a?.taxa || 0) ? b : a), null);
+
+    return { noites, dias, barras, maxBarra, melhorEnt, linhasCanc, maxTaxa, piorCanc };
+  }, [ritmo]);
+
+  const listaDoDia = (d) => (cancelados || [])
+    .filter((x) => !x.interno && diaSemanaDe(x.dia) === d)
+    .sort((a, b) => (a.dia + a.hora < b.dia + b.hora ? 1 : -1));
+
+  const poucasNoites = Math.min(...r.dias.filter((d) => d !== 1).map((d) => r.noites[d] || 0));
+
+  return (
+    <div style={{ marginTop: 20 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        <div>
+          <div style={{ fontSize: 17, fontWeight: 800, color: "#22231F" }}>Ritmo da semana</div>
+          <div style={{ fontSize: 12, color: "#8A8778" }}>
+            Médias por noite, no período escolhido lá em cima.
+            {modo !== "90" && poucasNoites < 8 && " Com poucas noites de cada dia a média oscila: para analisar, escolha 90 dias."}
+          </div>
+        </div>
+        <button onClick={onBaixar} disabled={baixando} style={botaoStyle}>
+          {baixando ? <Loader2 size={14} /> : <Download size={14} />} Baixar planilha (todos os pedidos do período)
+        </button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 10, marginBottom: 10 }}>
+        {/* Entregas por dia da semana */}
+        <div style={cardStyle}>
+          <div style={tituloStyle}>Entregas por dia da semana</div>
+          <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: -4, marginBottom: 8 }}>
+            Média de entregas por noite (Delivery próprio + iFood + Keeta)
+          </div>
+          {r.melhorEnt && r.melhorEnt.total > 0 && (
+            <span style={destaqueStyle}>{NOME_DIA_LONGO[r.melhorEnt.d]} é o dia mais forte: {num1(r.melhorEnt.total)} entregas por noite</span>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${r.barras.length}, 1fr)`, gap: 8, alignItems: "end", height: 170, marginTop: 8 }}>
+            {r.barras.map((b) => (
+              <div key={b.d} title={`${NOME_DIA_LONGO[b.d]} · ${b.noites} noites\n` + b.partes.map((p) => `${p.canal}: ${num1(p.media)}`).join("\n")}
+                   style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{b.noites ? num1(b.total) : "—"}</span>
+                <div style={{ width: "70%", maxWidth: 44, height: `${(b.total / r.maxBarra) * 120}px`, display: "flex", flexDirection: "column-reverse",
+                              borderRadius: "6px 6px 0 0", overflow: "hidden" }}>
+                  {b.partes.map((p) => <div key={p.canal} style={{ height: `${b.total ? (p.media / b.total) * 100 : 0}%`, background: p.cor }} />)}
+                </div>
+                <span style={{ fontSize: 11.5, color: "#8A8778" }}>{NOME_DIA[b.d]}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 12, marginTop: 8, fontSize: 11, color: "#8A8778", flexWrap: "wrap" }}>
+            {CANAIS_ENTREGA.map(([k, cor]) => (
+              <span key={k} style={{ display: "flex", alignItems: "center", gap: 4 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: cor }} />{k}</span>
+            ))}
+          </div>
+        </div>
+
+        {/* Cancelamentos por dia da semana */}
+        <div style={cardStyle}>
+          <div style={tituloStyle}>Cancelamentos por dia da semana</div>
+          <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: -4, marginBottom: 8 }}>
+            Só venda perdida (sem teste, transferência e duplicado). Taxa = cancelados ÷ pedidos daquele dia.
+          </div>
+          {r.piorCanc && r.piorCanc.taxa > 0 && (
+            <span style={{ ...destaqueStyle, background: "#A32D2D" }}>
+              {NOME_DIA_LONGO[r.piorCanc.d]} cancela mais: {num1(r.piorCanc.taxa)}% dos pedidos
+            </span>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "54px 74px 92px minmax(0, 1fr)", gap: 8, fontSize: 11, color: "#8A8778",
+                        padding: "8px 0 4px", borderBottom: "1px solid #E8E2D2" }}>
+            <span>Dia</span><span style={{ textAlign: "right" }}>Cancelados</span><span style={{ textAlign: "right" }}>Perdido</span><span>Taxa</span>
+          </div>
+          {r.linhasCanc.map((l) => {
+            const aberto = diaAberto === l.d;
+            const pior = r.piorCanc && l.d === r.piorCanc.d && l.taxa > 0;
+            return (
+              <div key={l.d} style={{ borderBottom: "1px solid #F0EBDD" }}>
+                <div onClick={() => setDiaAberto(aberto ? null : l.d)}
+                     style={{ display: "grid", gridTemplateColumns: "54px 74px 92px minmax(0, 1fr)", gap: 8, alignItems: "center", fontSize: 12.5,
+                              padding: "7px 0", cursor: "pointer", background: pior ? "#FBEFEF" : "transparent" }}>
+                  <span style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    {aberto ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{NOME_DIA[l.d]}
+                  </span>
+                  <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.cancelados}</span>
+                  <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{brlCurto(l.valor)}</span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ flex: 1, height: 8, background: "#F0ECE2", borderRadius: 4, overflow: "hidden" }}>
+                      <span style={{ display: "block", height: "100%", width: `${((l.taxa || 0) / r.maxTaxa) * 100}%`, background: "#A32D2D" }} />
+                    </span>
+                    <span style={{ width: 40, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{l.taxa == null ? "—" : `${num1(l.taxa)}%`}</span>
+                  </span>
+                </div>
+                {aberto && (
+                  <div style={{ background: "#FBF8F1", borderRadius: 8, padding: "6px 8px", marginBottom: 8 }}>
+                    {listaDoDia(l.d).length === 0 && <div style={{ fontSize: 11.5, color: "#8A8778" }}>Nenhum cancelamento.</div>}
+                    {listaDoDia(l.d).map((x, i) => (
+                      <div key={i} style={{ display: "grid", gridTemplateColumns: "40px 40px 92px minmax(0, 1fr) 70px", gap: 6, fontSize: 11.5, padding: "2px 0" }}>
+                        <span style={{ color: "#8A8778" }}>{dataBR(x.dia)}</span>
+                        <span style={{ color: "#8A8778" }}>{x.hora}</span>
+                        <span>{x.canal}</span>
+                        <span style={{ color: "#8A8778", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.motivo || ""}>
+                          {motivoBonito(x.motivo)}
+                        </span>
+                        <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{brl(x.valor)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 10 }}>
+        <div style={cardStyle}>
+          <div style={tituloStyle}>Horário de pico · Entrega</div>
+          <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: -4, marginBottom: 8 }}>
+            Média de entregas por hora, pela hora em que o pedido entrou
+          </div>
+          <MapaCalor grupo="entrega" ritmo={ritmo} dias={r.dias} noites={r.noites} cor="#2A78D6" />
+        </div>
+        <div style={cardStyle}>
+          <div style={tituloStyle}>Horário de pico · Salão</div>
+          <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: -4, marginBottom: 8 }}>
+            Média de pedidos de mesa por hora, pela hora em que a mesa abriu
+          </div>
+          <MapaCalor grupo="salao" ritmo={ritmo} dias={r.dias} noites={r.noites} cor="#C46A12" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Tela
 // ---------------------------------------------------------------------------
 export default function PainelOperacao() {
@@ -207,16 +477,28 @@ export default function PainelOperacao() {
   const [erro, setErro] = useState("");
   const [erroLinhas, setErroLinhas] = useState("");
   const [setorAberto, setSetorAberto] = useState(null);
+  const [ritmo, setRitmo] = useState(null);
+  const [erroRitmo, setErroRitmo] = useState("");
+  const [baixando, setBaixando] = useState(false);
 
   const j = useMemo(() => janelas(modo), [modo]);
 
   const carregar = useCallback(async () => {
-    setCarregando(true); setErro(""); setErroLinhas("");
+    setCarregando(true); setErro(""); setErroLinhas(""); setErroRitmo("");
     const args = { p_inicio: ymd(j.ini), p_fim: ymd(j.fim), p_inicio_ant: ymd(j.iniAnt), p_fim_ant: ymd(j.fimAnt) };
-    const [rOp, rLin] = await Promise.all([
+    const [rOp, rLin, rRit] = await Promise.all([
       supabase.rpc("painel_operacao", args),
       supabase.rpc("desempenho_linhas", args),
+      supabase.rpc("painel_ritmo", { p_inicio: args.p_inicio, p_fim: args.p_fim }),
     ]);
+    if (rRit.error) {
+      setErroRitmo(/does not exist|não existe|schema cache/i.test(rRit.error.message || "")
+        ? "O Ritmo da semana ainda não foi instalado no banco: falta rodar a migração 230."
+        : rRit.error.message);
+      setRitmo(null);
+    } else {
+      setRitmo(rRit.data || {});
+    }
     if (rOp.error) {
       setErro(/does not exist|não existe|schema cache/i.test(rOp.error.message || "")
         ? "O painel da operação ainda não foi instalado no banco: falta rodar a migração 190."
@@ -230,6 +512,28 @@ export default function PainelOperacao() {
     setCarregando(false);
   }, [j]);
   useEffect(() => { carregar(); }, [carregar]);
+
+  // Planilha com um pedido por linha, separada por ";" e com vírgula
+  // decimal, para abrir direto no Excel e no Numbers em português.
+  const baixarPlanilha = useCallback(async () => {
+    setBaixando(true);
+    const { data, error } = await supabase.rpc("painel_ritmo_pedidos", { p_inicio: ymd(j.ini), p_fim: ymd(j.fim) });
+    setBaixando(false);
+    if (error) { alert(`Não consegui montar a planilha: ${error.message}`); return; }
+    const cab = ["Noite", "Dia da semana", "Hora", "Canal", "Tipo", "Valor", "Situação", "Motivo do cancelamento"];
+    const campo = (s) => { const t = String(s ?? ""); return /[;"\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const linhasCsv = (data || []).map((p) => [
+      dataBRAno(p.noite), NOME_DIA_LONGO[p.dia_semana] || "", p.hora, p.canal, NOME_GRUPO[p.grupo] || p.grupo,
+      (Number(p.valor) || 0).toFixed(2).replace(".", ","), p.situacao, p.motivo || "",
+    ]);
+    const csv = "﻿" + [cab, ...linhasCsv].map((l) => l.map(campo).join(";")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pedidos_${ymd(j.ini)}_a_${ymd(j.fim)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }, [j]);
 
   // ---- contas ----
   const c = useMemo(() => {
@@ -338,6 +642,7 @@ export default function PainelOperacao() {
         <select value={modo} onChange={(e) => setModo(e.target.value)} style={selectStyle}>
           <option value="30">Últimos 30 dias</option>
           <option value="7">Últimos 7 dias</option>
+          <option value="90">Últimos 90 dias</option>
           <option value="mes">Este mês</option>
         </select>
         <span style={{ fontSize: 12, color: "#8A8778" }}>
@@ -527,6 +832,13 @@ export default function PainelOperacao() {
               ))}
             </div>
           )}
+
+          {/* Ritmo da semana */}
+          {erroRitmo && <div style={{ ...avisoStyle, marginTop: 20 }}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div>{erroRitmo}</div></div>}
+          {ritmo && (
+            <RitmoDaSemana ritmo={ritmo} cancelados={dados.cancelados} modo={modo}
+                           onBaixar={baixarPlanilha} baixando={baixando} />
+          )}
         </>
       )}
     </div>
@@ -537,4 +849,8 @@ const cardStyle = { background: "#FFFFFF", border: "1px solid #E8E2D2", borderRa
 const labelStyle = { fontSize: 10.5, color: "#8A8778", textTransform: "uppercase", letterSpacing: 0.3, marginBottom: 4 };
 const tituloStyle = { fontSize: 14, fontWeight: 800, color: "#22231F", marginBottom: 8 };
 const selectStyle = { padding: "8px 10px", borderRadius: 8, border: "1px solid #E8E2D2", fontSize: 13, background: "#FFFFFF", color: "#22231F" };
+const chipStyle = { background: "#F4F1E8", borderRadius: 8, padding: "5px 9px", fontSize: 12, color: "#22231F" };
+const destaqueStyle = { display: "inline-block", background: "#22231F", color: "#FFFFFF", borderRadius: 8, padding: "3px 8px", fontSize: 12, fontWeight: 600 };
+const botaoStyle = { display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 12px", borderRadius: 8, border: "1px solid #E8E2D2",
+                     background: "#FFFFFF", color: "#22231F", fontSize: 12.5, fontWeight: 600, cursor: "pointer" };
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
