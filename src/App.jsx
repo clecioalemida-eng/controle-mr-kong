@@ -14,6 +14,7 @@ import Permissoes from "./modules/Permissoes";
 import GenteGestao from "./modules/GenteGestao";
 import Desempenho from "./modules/Desempenho";
 import Crm from "./modules/Crm";
+import PainelGerente from "./modules/PainelGerente";
 // Mapa: chave do módulo (banco) -> componente React que o renderiza.
 // Para adicionar um novo card no futuro: crie o componente, cadastre uma
 // linha na tabela `modulos` (ver supabase/002_auth_e_modulos.sql) com a
@@ -37,6 +38,7 @@ const COMPONENTES_MODULO = {
   supply: SupplyChain,
   desempenho: Desempenho,
   crm: Crm,
+  gerente: PainelGerente,
 };
 // ---------------------------------------------------------------------------
 // A rota mora na URL (#financeiro/precos/insumos)
