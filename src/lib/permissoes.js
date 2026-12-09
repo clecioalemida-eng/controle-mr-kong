@@ -75,6 +75,10 @@ export const CATALOGO = [
   // por isso é sensível. "editar" libera o botão de atualizar e o aceite de
   // mensagens; "ver" só consulta.
   { chave: "crm",             nome: "CRM (clientes)", sensivel: true },
+  // Painel da gerente: prêmio mensal pelos 4 KPIs (migração 229). Mostra
+  // quanto a gerente ganha — por isso é sensível. "ver" é o que o cargo
+  // Gerente recebe; lançar o Google e fechar o mês é só do administrador.
+  { chave: "gerente",         nome: "Painel da gerente", sensivel: true },
 ];
 
 export const TODAS_AS_CHAVES = CATALOGO.flatMap((m) => [m.chave, ...(m.filhos || []).map((f) => f.chave)]);
