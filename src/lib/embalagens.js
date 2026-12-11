@@ -116,7 +116,11 @@ export function embalagemPeloNome(nomeLido, unidadeInsumo) {
   let n = null, tam = null, uTam = null;
   // "12x350ml", "24 X 330ML", "6x1L"
   const mx = s.match(/(\d+)\s*X\s*(\d+(?:[.,]\d+)?)\s*(KGS?|GRS?|G|LTS?|L|ML)?(?![A-Z])/);
-  if (mx) { n = Number(mx[1]); if (mx[3]) { tam = numero(mx[2]); uTam = unidadeDoTexto(mx[3]); } }
+  if (mx) {
+    n = Number(mx[1]);
+    if (mx[3]) { tam = numero(mx[2]); uTam = unidadeDoTexto(mx[3]); }
+    else if (/^\d+$/.test(mx[2])) n = n * Number(mx[2]);   // "20X50" de copo: 20 pacotes de 50 = 1000
+  }
   if (!n) {
     const mc = s.match(/\bC\s*\/\s*(\d+)(?![\d.,])/)                                  // C/12
       || s.match(/\b(\d+)\s*(?:UN|UND|UNID|UNIDS|UNIDADES)\b/)                      // 12UN
