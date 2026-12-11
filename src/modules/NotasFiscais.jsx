@@ -395,9 +395,29 @@ export default function NotasFiscais() {
   const [notaConfirmada, setNotaConfirmada] = useState(null); // nota já com entrada, aberta pra ver/editar
   const isAdmin = useIsAdmin();
   const inputRef = useRef(null);
+  // Onde a lista estava quando você abriu uma nota: ao voltar, a tela
+  // volta para o mesmo lugar, e não para o topo.
+  const rolagem = useRef(0);
+  const abrirConferencia = (d) => {
+    rolagem.current = window.scrollY || 0;
+    setDocumentoAtual(d);
+    setTela("conferencia");
+    window.scrollTo(0, 0);
+  };
+  const voltarAoLugar = () => {
+    const y = rolagem.current;
+    // espera a lista desenhar (e a triagem, que pode demorar um pouco)
+    [0, 150, 500, 1200].forEach((ms) => setTimeout(() => {
+      if (Math.abs((window.scrollY || 0) - y) > 40) window.scrollTo(0, y);
+    }, ms));
+  };
 
+  // "Carregando…" só na primeira vez. Depois recarrega por baixo, sem
+  // trocar a lista: trocar fazia a tela encolher e pular para o topo a
+  // cada correção.
+  const jaCarregou = useRef(false);
   const carregar = useCallback(async () => {
-    setCarregando(true);
+    if (!jaCarregou.current) setCarregando(true);
     {
       // Sem a migracao 108 a funcao nao existe. Nao e erro pra mostrar:
       // o painel simplesmente nao aparece.
@@ -459,6 +479,7 @@ export default function NotasFiscais() {
     if (error) setErro(error.message);
     setDocumentos(data || []);
     setCarregando(false);
+    jaCarregou.current = true;
   }, []);
   useEffect(() => { carregar(); }, [carregar]);
 
@@ -679,7 +700,7 @@ export default function NotasFiscais() {
           // aberto abre pra conferir. Sem isso o histórico viraria um
           // atalho pra editar por cima do que já virou estoque.
           if (d.status === "confirmado") { setTela("lista"); setNotaConfirmada(d); }
-          else if (d.status === "aguardando_confirmacao") { setDocumentoAtual(d); setTela("conferencia"); }
+          else if (d.status === "aguardando_confirmacao") { rolagem.current = 0; setDocumentoAtual(d); setTela("conferencia"); }
         }}
       />
     );
@@ -696,7 +717,7 @@ export default function NotasFiscais() {
     return (
       <Conferencia
         documento={documentoAtual}
-        onVoltar={() => { setTela("lista"); setDocumentoAtual(null); carregar(); }}
+        onVoltar={() => { setTela("lista"); setDocumentoAtual(null); carregar(); voltarAoLugar(); }}
       />
     );
   }
@@ -1053,8 +1074,8 @@ export default function NotasFiscais() {
           e olhe antes, e confirma as prontas daqui mesmo. */}
       {!carregando && (
         <TriagemNotas documentos={documentos}
-          onAbrir={(d) => { setDocumentoAtual(d); setTela("conferencia"); }}
-          onMudou={carregar} onExcluir={excluirDocumento} />
+          onAbrir={abrirConferencia}
+          onMudou={() => carregar()} onExcluir={excluirDocumento} />
       )}
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
@@ -1085,7 +1106,7 @@ export default function NotasFiscais() {
               )}
               <button
                 onClick={() => {
-                  if (d.status === "aguardando_confirmacao") { setDocumentoAtual(d); setTela("conferencia"); }
+                  if (d.status === "aguardando_confirmacao") abrirConferencia(d);
                   // Nota que já teve entrada abre no mesmo lugar, só que
                   // travada: primeiro se vê o que foi lançado, e o botão
                   // vermelho desfaz a entrada e devolve ela pra edição.
