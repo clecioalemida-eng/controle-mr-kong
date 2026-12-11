@@ -24,7 +24,7 @@ import { supabase } from "../lib/supabaseClient";
 const GRUPOS = [
   { chave: "impostos",       nome: "Impostos e taxas",           desc: "Simples, cartão, comissão de iFood e Keeta, cancelamentos", contas: ["2.1", "2.2", "2.3", "2.4"], ref: [10, 14], padrao: 12 },
   { chave: "cmv",            nome: "Produtos (CMV)",             desc: "insumos consumidos, embalagens, perdas",                     contas: ["3"],                         ref: [28, 35], padrao: 32 },
-  { chave: "pessoal",        nome: "Pessoas",                    desc: "salários, diárias, encargos, entregador",                    contas: ["4"],                         ref: [20, 25], padrao: 20 },
+  { chave: "pessoal",        nome: "Pessoas",                    desc: "salários, diárias, entregador · sem a gorjeta dos 10%",      contas: ["4"],                         ref: [20, 25], padrao: 20, semGorjeta: true },
   { chave: "ocupacao",       nome: "Ocupação",                   desc: "aluguel, IPTU, condomínio, seguro",                          contas: ["5"],                         ref: [6, 10],  padrao: 8 },
   { chave: "utilidades",     nome: "Energia, água e gás",        desc: "luz, água, gás, internet e telefone",                        contas: ["6"],                         ref: [4, 6],   padrao: 5 },
   { chave: "marketing",      nome: "Marketing",                  desc: "anúncios, material, brindes, agência",                       contas: ["7"],                         ref: [2, 5],   padrao: 3 },
@@ -43,12 +43,20 @@ function pctTxt(v) { return v == null ? "—" : `${v.toFixed(1).replace(".", ","
 const larg = (v) => `${Math.max(0, Math.min(100, (v / ESCALA) * 100))}%`;
 
 // Gasto de cada grupo e a receita bruta, a partir das linhas do DRE.
-function indices(linhas) {
+//
+// Pessoas sai SEM a gorjeta dos dois lados: a taxa de serviço (10%) entra na
+// receita e volta pro funcionário como comissão na diária e no holerite. É
+// dinheiro do cliente que passa pela casa, não custo de mão de obra. Por isso
+// o índice de Pessoas = (pessoal − gorjeta) ÷ (faturamento − gorjeta), que é
+// a conta que o dono faz de cabeça. A gorjeta vem de taxas_do_dia.
+function indices(linhas, gorjeta = 0) {
   const porCodigo = Object.fromEntries((linhas || []).map((l) => [l.codigo, Number(l.valor) || 0]));
   const bruta = porCodigo["1"] || 0;
   const grupos = GRUPOS.map((g) => {
-    const gasto = Math.abs(g.contas.reduce((t, c) => t + (porCodigo[c] || 0), 0));
-    return { ...g, gasto, pct: bruta > 0 ? (gasto / bruta) * 100 : null };
+    let gasto = Math.abs(g.contas.reduce((t, c) => t + (porCodigo[c] || 0), 0));
+    let base = bruta;
+    if (g.semGorjeta && gasto > 0) { gasto = Math.max(0, gasto - gorjeta); base = bruta - gorjeta; }
+    return { ...g, gasto, gorjeta: g.semGorjeta ? gorjeta : 0, pct: base > 0 ? (gasto / base) * 100 : null };
   });
   const ebitda = porCodigo.EBITDA;
   return { bruta, grupos, lucroPct: bruta > 0 && ebitda != null ? (ebitda / bruta) * 100 : null, ebitda };
@@ -68,12 +76,16 @@ export default function DREIndices({ admin, irPara }) {
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
     const [ini, fim] = limitesDoMes(mes);
-    const [atual, anterior, cfg, soltas] = await Promise.all([
+    const [iniAnt, fimAnt] = limitesDoMes(somaMes(mes, -1));
+    const [atual, anterior, cfg, soltas, gorj, gorjAnt] = await Promise.all([
       supabase.rpc("dre_mensal", { p_mes: mes }),
       supabase.rpc("dre_mensal", { p_mes: somaMes(mes, -1) }),
       supabase.from("dre_config").select("chave, valor").like("chave", "meta_%"),
       supabase.from("contas_pagar").select("valor_total, competencia, data_vencimento, data_compra").is("plano_conta", null),
+      supabase.from("taxas_do_dia").select("taxa_servico").gte("dia", ini).lte("dia", fim),
+      supabase.from("taxas_do_dia").select("taxa_servico").gte("dia", iniAnt).lte("dia", fimAnt),
     ]);
+    const soma = (r) => (r.data || []).reduce((t, x) => t + (Number(x.taxa_servico) || 0), 0);
     if (atual.error) { setErro(atual.error.message); setCarregando(false); return; }
     setMetas(Object.fromEntries((cfg.data || []).map((c) => [c.chave.replace(/^meta_/, ""), Number(c.valor)])));
     // Contas sem classificação que caem neste mês (pela competência; sem ela, pelo vencimento).
@@ -82,8 +94,8 @@ export default function DREIndices({ admin, irPara }) {
       return d >= ini && d <= fim;
     });
     setDados({
-      atual: indices(atual.data),
-      anterior: anterior.error ? null : indices(anterior.data),
+      atual: indices(atual.data, soma(gorj)),
+      anterior: anterior.error ? null : indices(anterior.data, soma(gorjAnt)),
       soltas: { n: doMes.length, valor: doMes.reduce((t, c) => t + (Number(c.valor_total) || 0), 0) },
     });
     setCarregando(false);
@@ -180,6 +192,7 @@ export default function DREIndices({ admin, irPara }) {
                 <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                   <b style={{ color: cor }}>{vazio ? "—" : pctTxt(g.pct)}</b>
                   <div style={pequeno}>{vazio ? "sem lançamento" : brl(g.gasto)}</div>
+                  {!vazio && g.gorjeta > 0 && <div style={pequeno}>fora {brl(g.gorjeta)} de gorjeta</div>}
                 </div>
                 <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", color: "#5F5E5A", fontSize: 12.5 }}>
                   {prev && prev.gasto > 0 ? pctTxt(prev.pct) : "—"}
@@ -200,7 +213,7 @@ export default function DREIndices({ admin, irPara }) {
               <b>Acima da meta:</b> {acima.map((g) => `${g.nome.toLowerCase()} (${brl(g.gasto - (a.bruta * metaDe(g)) / 100)} a mais no mês)`).join(" · ")}.
             </div>
           )}
-          <div style={{ ...pequeno, marginTop: 6 }}>A taxa de serviço é repasse do garçom e não entra em impostos e taxas. Compra de insumo não é gasto do mês: o custo dos produtos entra pelo consumo, pela ficha técnica.</div>
+          <div style={{ ...pequeno, marginTop: 6 }}>Pessoas é calculado sem a gorjeta dos 10% na folha e no faturamento: é dinheiro do cliente que passa pela casa e volta pra equipe. Compra de insumo não é gasto do mês: o custo dos produtos entra pelo consumo, pela ficha técnica.</div>
           </div>
         </div>
       )}
