@@ -17,6 +17,13 @@
 // mesmo que confirmar dentro da conferência (lib/confirmarNota.js), e se
 // desfaz pelo Histórico, como sempre.
 //
+// Fardo e caixa: quando o produto não tem embalagem cadastrada, a triagem
+// lê o tamanho no próprio nome ("Fanta 12x350ml" = fardo de 12, "CX
+// 12,5KG" = 12,5 kg). Se o preço por unidade fica até 20% do de sempre,
+// converte sozinha (a nota vira Pronta e mostra o que leu); se fica mais
+// longe, oferece o botão. Sem nada no nome, estima pelo preço e só sugere.
+// Ao confirmar, a embalagem fica guardada no produto (insumo_embalagens).
+//
 // A regra de embalagem antiga (produto_regras com fator) não é aplicada
 // daqui: a conferência aplica ao abrir. Nota com regra de fator vai para
 // "Falta pouco" com o botão "conferir".
@@ -25,7 +32,7 @@ import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { Loader2, CheckCircle2, AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { parecidos } from "../lib/insumoParecido";
-import { buscarEmbalagens, embalagemProvavel, converter } from "../lib/embalagens";
+import { buscarEmbalagens, embalagemProvavel, converter, embalagemPeloNome, embalagemPeloPreco, guardarEmbalagem } from "../lib/embalagens";
 import { buscarCentrosDespesa } from "../lib/centrosCusto";
 import { confirmarNota, dataSuspeita, mesSugerido, somarDias } from "../lib/confirmarNota";
 
@@ -36,6 +43,11 @@ const FORMAS_PADRAO = [
   { valor: "credito", rotulo: "Cartão de crédito" },
   { valor: "boleto", rotulo: "Boleto" },
 ];
+
+const PERTO = 0.20;   // até 20% do custo de sempre: converte sozinha
+const LONGE = 0.60;   // até 60%: oferece o botão; mais que isso, não palpita
+function pct(x) { return `${Math.round(Math.abs(x) * 100)}%`; }
+function qtd(n) { return (Number(n) || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 }); }
 
 function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 function dataBR(d) { if (!d) return "sem data"; const [y, m, dd] = String(d).slice(0, 10).split("-"); return `${dd}/${m}/${y}`; }
@@ -77,6 +89,8 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
   const [resultado, setResultado] = useState("");
   const [listaFormas, setListaFormas] = useState(FORMAS_PADRAO);
   const [centros, setCentros] = useState([]);
+  const [revisando, setRevisando] = useState(false); // "Resolver os óbvios" aberto
+  const [marcados, setMarcados] = useState({});      // chave do ajuste -> false se desmarcado
   const ids = pendentes.map((d) => d.id).join(",");
 
   const carregar = useCallback(async () => {
@@ -134,6 +148,8 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
       const problemas = [];   // "olhe antes"
       const pendencias = [];  // "falta pouco": [{ texto, acao? }]
       const gravar = [];      // vínculos certos que a triagem achou: [{ id, campos }]
+      const guardar = [];     // embalagens lidas no nome, para guardar ao confirmar
+      const lidas = [];       // o que foi convertido sozinho, para mostrar
       const efetivos = itens.map((x) => {
         const v = { ...x };
         const nome = norm(x.nome_lido);
@@ -197,7 +213,42 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
           pendencias.push({ texto: `"${v.nome_lido}" veio em ${emb.embalagem.nome}: vira ${c.quantidade} ${ins.unidade} a ${brl(c.preco)}`, item: v, converter: { ...c, unidade: ins.unidade } });
           continue;
         }
-        if (ins.unidade !== v.unidade) { pendencias.push({ texto: `"${v.nome_lido}" está em ${v.unidade}, e ${ins.nome} é contado em ${ins.unidade}`, abrir: true }); continue; }
+        const unidadeDiferente = ins.unidade !== v.unidade;
+        if (unidadeDiferente || (custo > 0 && v.preco_unitario > custo * 2.5)) {
+          // sem embalagem cadastrada: o nome diz?
+          const pn = embalagemPeloNome(v.nome_lido, ins.unidade);
+          if (pn) {
+            const c = converter(v.quantidade, v.preco_unitario, pn);
+            const dif = custo > 0 ? (c.preco - custo) / custo : null;
+            const conv = { ...c, unidade: ins.unidade };
+            const emb = { insumo_id: ins.id, nome: pn.nome, quantidade: pn.quantidade };
+            const vira = `vira ${qtd(c.quantidade)} ${ins.unidade} a ${brl(c.preco)}`;
+            if (dif !== null && Math.abs(dif) <= PERTO) {
+              Object.assign(v, { quantidade: c.quantidade, preco_unitario: c.preco, unidade: ins.unidade });
+              gravar.push({ id: v.id, campos: { quantidade: c.quantidade, preco_unitario: c.preco, unidade: ins.unidade, insumo_id: ins.id } });
+              guardar.push(emb);
+              lidas.push(`${v.nome_lido}: ${pn.texto}, ${vira}`);
+              continue;
+            }
+            if (dif === null || Math.abs(dif) <= LONGE) {
+              const comp = dif === null ? "sem custo de sempre para comparar" : `${pct(dif)} ${dif < 0 ? "abaixo" : "acima"} do de sempre (${brl(custo)})`;
+              pendencias.push({ texto: `"${v.nome_lido}" ${pn.texto}: ${vira}, ${comp}`, item: v, converter: conv, guardar: emb, obvio: true, rotulo: "Usar" });
+              continue;
+            }
+          }
+          // nada no nome: o preço dá a pista (só sugere)
+          const pp = embalagemPeloPreco(v.preco_unitario, custo, ins.unidade, unidadeDiferente);
+          if (pp) {
+            const c = converter(v.quantidade, v.preco_unitario, pp);
+            pendencias.push({
+              texto: `"${v.nome_lido}" a ${brl(v.preco_unitario)}/${v.unidade}: parece ${pp.texto} pelo preço, vira ${qtd(c.quantidade)} ${ins.unidade} a ${brl(c.preco)}`,
+              item: v, converter: { ...c, unidade: ins.unidade }, guardar: { insumo_id: ins.id, nome: pp.nome, quantidade: pp.quantidade },
+              rotulo: pp.quantidade === 1 ? `1 ${v.unidade} = 1 ${ins.unidade}` : `${qtd(pp.quantidade)} ${ins.unidade}`, outro: true,
+            });
+            continue;
+          }
+        }
+        if (unidadeDiferente) { pendencias.push({ texto: `"${v.nome_lido}" está em ${v.unidade}, e ${ins.nome} é contado em ${ins.unidade}`, abrir: true }); continue; }
         if (custo > 0 && v.preco_unitario > custo * 3) {
           pendencias.push({ texto: `"${v.nome_lido}" a ${brl(v.preco_unitario)}/${ins.unidade}, ${Math.round(v.preco_unitario / custo)}× o de sempre (${brl(custo)})`, abrir: true });
         }
@@ -208,7 +259,8 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
 
       const jeito = pagto.get(chaveForn(d)) || null;
       const grupo = problemas.length ? "olhe" : pendencias.length ? "falta" : "pronta";
-      return { d, itens: efetivos, gravar, problemas, pendencias, jeito, grupo };
+      pendencias.forEach((p, i) => { p.chave = `${d.id}:${i}`; });
+      return { d, itens: efetivos, gravar, guardar, lidas, problemas, pendencias, jeito, grupo };
     });
   }, [base, pendentes]);
 
@@ -242,6 +294,11 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
       rotuloDestino,
     });
     if (r.erro) throw new Error(r.erro);
+    // a embalagem lida no nome fica no produto: a próxima nota já entra pronta
+    for (const e of t.guardar || []) {
+      base.embs[e.insumo_id] = base.embs[e.insumo_id] || [];
+      await guardarEmbalagem(e.insumo_id, e.nome, e.quantidade, base.embs[e.insumo_id]);
+    }
   };
   const confirmarUma = async (t) => {
     setOcupado(t.d.id); setErro(""); setResultado("");
@@ -274,12 +331,42 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
     const { error } = await supabase.from("itens_documento_compra").update({ insumo_id: p.insumo.id }).eq("id", p.item.id);
     if (error) throw error;
   });
-  const usarConversao = (t, p) => fazer(t.d.id, async () => {
+  const aplicarConversao = async (p) => {
     const { error } = await supabase.from("itens_documento_compra")
       .update({ quantidade: p.converter.quantidade, preco_unitario: p.converter.preco, unidade: p.converter.unidade, ...(p.item.insumo_id ? { insumo_id: p.item.insumo_id } : {}) })
       .eq("id", p.item.id);
     if (error) throw error;
-  });
+    if (p.guardar) {
+      const e = p.guardar;
+      base.embs[e.insumo_id] = base.embs[e.insumo_id] || [];
+      await guardarEmbalagem(e.insumo_id, e.nome, e.quantidade, base.embs[e.insumo_id]);
+    }
+  };
+  const usarConversao = (t, p) => fazer(t.d.id, () => aplicarConversao(p));
+  const aplicarAjuste = async (p) => {
+    if (p.insumo) {
+      const { error } = await supabase.from("itens_documento_compra").update({ insumo_id: p.insumo.id }).eq("id", p.item.id);
+      if (error) throw error;
+    } else if (p.converter) await aplicarConversao(p);
+  };
+  // "Resolver os óbvios": palpites de produto e fardos lidos no nome, das notas em "Falta pouco"
+  const obvios = (triagem || []).filter((t) => t.grupo === "falta")
+    .flatMap((t) => t.pendencias.filter((p) => p.insumo || p.obvio).map((p) => ({ t, p })));
+  const escolhidos = obvios.filter(({ p }) => marcados[p.chave] !== false);
+  const aplicarObvios = async () => {
+    setOcupado("lote"); setErro(""); setResultado("");
+    let ok = 0;
+    const falhas = [];
+    for (const { t, p } of escolhidos) {
+      try { await aplicarAjuste(p); ok += 1; }
+      catch (e) { falhas.push(`${t.d.fornecedor || "nota"}: ${p.item?.nome_lido || ""} (${e.message || e})`); }
+    }
+    setResultado(`${ok} ajuste${ok === 1 ? "" : "s"} gravado${ok === 1 ? "" : "s"}. As notas que ficaram completas subiram para Prontas.`);
+    if (falhas.length) setErro(`Não deu: ${falhas.join("; ")}`);
+    setOcupado(null); setRevisando(false); setMarcados({});
+    await carregar();
+    onMudou && onMudou();
+  };
   const corrigirData = (t, nova) => fazer(t.d.id, async () => {
     const { error } = await supabase.from("documentos_compra").update({ data_documento: nova }).eq("id", t.d.id);
     if (error) throw error;
@@ -335,7 +422,10 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
                   : t.jeito.forma === "boleto" ? `boleto, vence em ${t.jeito.prazo || 28} dias como da última vez`
                   : `pago em ${(listaFormas.find((f) => f.valor === t.jeito.forma) || {}).rotulo || t.jeito.forma}, como da última vez`;
                 return (
-                  <Linha key={t.d.id} t={t} detalhe={`${n} ite${n === 1 ? "m" : "ns"}: ${resumo} · ${pg}`}>
+                  <Linha key={t.d.id} t={t} detalhe={<>
+                    {`${n} ite${n === 1 ? "m" : "ns"}: ${resumo} · ${pg}`}
+                    {t.lidas.length > 0 && <div style={{ color: "#2F8F5B" }}>Lido no nome: {t.lidas.join(" · ")}</div>}
+                  </>}>
                     <select value={forma} disabled={travado} onChange={(e) => setFormas({ ...formas, [t.d.id]: e.target.value })}
                       style={{ padding: "6px 8px", borderRadius: 8, border: `1px solid ${forma ? "#E8E2D2" : "#E8A0A0"}`, fontSize: 12.5, fontFamily: "inherit", background: "#FFFFFF" }}>
                       <option value="">escolha…</option>
@@ -359,16 +449,58 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
 
           {falta.length > 0 && (
             <div style={{ marginTop: 14 }}>
+              {obvios.length > 1 && (
+                <div style={{ border: "1px solid #D9D2BE", borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, color: ESCURO }}>Resolver os óbvios de uma vez</div>
+                      <div style={{ fontSize: 11.5, color: CINZA }}>
+                        {(() => {
+                          const nNotas = new Set(obvios.map((o) => o.t.d.id)).size;
+                          const nF = obvios.filter((o) => o.p.obvio).length, nP = obvios.filter((o) => o.p.insumo).length;
+                          const partes = [nF && `${nF} fardo${nF === 1 ? "" : "s"} lido${nF === 1 ? "" : "s"} no nome`, nP && `${nP} palpite${nP === 1 ? "" : "s"} de produto`].filter(Boolean);
+                          return `${obvios.length} ajustes em ${nNotas} nota${nNotas === 1 ? "" : "s"}: ${partes.join(", ")}. Você vê a lista antes de gravar.`;
+                        })()}
+                      </div>
+                    </div>
+                    {!revisando
+                      ? <button disabled={travado} onClick={() => setRevisando(true)} style={estilo(btnEscuro, travado)}>Revisar e aplicar</button>
+                      : <button disabled={travado} onClick={() => { setRevisando(false); setMarcados({}); }} style={estilo(btnClaro, travado)}>fechar</button>}
+                  </div>
+                  {revisando && (
+                    <div style={{ marginTop: 8 }}>
+                      {obvios.map(({ t, p }) => (
+                        <label key={p.chave} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, padding: "5px 0", borderTop: "1px solid #EFE9DA", cursor: "pointer" }}>
+                          <input type="checkbox" checked={marcados[p.chave] !== false} disabled={travado}
+                            onChange={(e) => setMarcados({ ...marcados, [p.chave]: e.target.checked })} style={{ marginTop: 2 }} />
+                          <span><b style={{ fontWeight: 700 }}>{t.d.fornecedor || "Nota"}</b> · {p.texto}</span>
+                        </label>
+                      ))}
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, alignItems: "center", paddingTop: 8, borderTop: "1px solid #EFE9DA" }}>
+                        {ocupado === "lote" && <span style={{ fontSize: 12, color: CINZA }}>Gravando…</span>}
+                        <button disabled={travado || !escolhidos.length} onClick={aplicarObvios} style={estilo(btnEscuro, travado || !escolhidos.length)}>
+                          Aplicar {escolhidos.length} ajuste{escolhidos.length === 1 ? "" : "s"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <div style={tituloBloco}>Falta pouco</div>
               {falta.map((t) => (
-                <Linha key={t.d.id} t={t} corDetalhe="#8A6A0F" detalhe={t.pendencias.map((p) => p.texto).join(" · ")}>
-                  {(() => {
-                    const p = t.pendencias.find((x) => x.insumo || x.converter);
-                    if (!p) return null;
-                    return p.insumo
-                      ? <button disabled={travado} onClick={() => usarPalpite(t, p)} style={estilo(btnEscuro, travado)}>Usar palpite: {p.insumo.nome}</button>
-                      : <button disabled={travado} onClick={() => usarConversao(t, p)} style={estilo(btnEscuro, travado)}>Converter a caixa</button>;
-                  })()}
+                <Linha key={t.d.id} t={t} corDetalhe="#8A6A0F" detalhe={
+                  <div style={{ display: "grid", gap: 4, marginTop: 2 }}>
+                    {t.lidas.length > 0 && <div style={{ color: "#2F8F5B" }}>Lido no nome: {t.lidas.join(" · ")}</div>}
+                    {t.pendencias.map((p) => (
+                      <div key={p.chave} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <span style={{ flex: 1, minWidth: 200 }}>{p.texto}</span>
+                        {p.insumo && <button disabled={travado} onClick={() => usarPalpite(t, p)} style={estilo(btnMini, travado)}>Usar: {p.insumo.nome}</button>}
+                        {p.converter && <button disabled={travado} onClick={() => usarConversao(t, p)} style={estilo(btnMini, travado)}>{p.rotulo || "Converter a caixa"}</button>}
+                        {p.outro && <button disabled={travado} onClick={() => onAbrir(t.d)} style={estilo(btnMiniClaro, travado)}>outro</button>}
+                      </div>
+                    ))}
+                  </div>
+                }>
                   <button disabled={travado} onClick={() => onAbrir(t.d)} style={estilo(btnClaro, travado)}>conferir</button>
                 </Linha>
               ))}
@@ -420,5 +552,7 @@ const aviso = { display: "flex", gap: 8, alignItems: "flex-start", background: "
 const btnBase = { borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
 const btnEscuro = { ...btnBase, background: ESCURO, color: "#F3EFE3", border: "1px solid #22231F" };
 const btnClaro = { ...btnBase, background: "#FFFFFF", color: ESCURO, border: "1px solid #E8E2D2" };
+const btnMini = { ...btnEscuro, padding: "3px 9px", fontSize: 11.5 };
+const btnMiniClaro = { ...btnClaro, padding: "3px 9px", fontSize: 11.5 };
 const btnLink = { border: "none", background: "none", color: "#8A6A0F", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 3 };
 function estilo(base, travado) { return travado ? { ...base, opacity: 0.4, cursor: "not-allowed" } : base; }
