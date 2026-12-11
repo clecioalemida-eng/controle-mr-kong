@@ -14,6 +14,11 @@
 // comentário. Aprovada, a Escala do dia já abre com essas pessoas e
 // horários.
 //
+// Escala padrão (migração 241, EscalaPadrao.jsx): cada dia da semana tem um
+// modelo. "Usar escala padrão" põe os registrados no horário do modelo e
+// abre as vagas de diarista, só pela função; a gerente escolhe a pessoa de
+// cada vaga e quem cobre cada intervalo. Com vaga aberta não dá pra enviar.
+//
 // Registrado com horário na Jornada: quem decide é a Jornada (folga e
 // horário). Mexer aqui grava lá — um lugar só. Os demais (freela,
 // diarista, registrado sem horário) ficam em previsoes_escala, com horário
@@ -27,6 +32,7 @@ import {
   EXTRA_UTIL, EXTRA_DOMINGO, ADICIONAL_FERIADO,
 } from "./Jornada";
 import DocumentosPessoa, { cpfValido } from "./DocumentosPessoa";
+import { PainelPadrao, EditorPadrao } from "./EscalaPadrao";
 
 // ---------------------------------------------------------------------------
 // Regras — mude aqui
@@ -222,6 +228,7 @@ export default function PrevisaoEscala() {
   const [mostrarOutros, setMostrarOutros] = useState(false);
   const [novaAberta, setNovaAberta] = useState(false);
   const [completarId, setCompletarId] = useState(null);
+  const [mostrarPadrao, setMostrarPadrao] = useState(false);
 
   // Da segunda da semana de hoje até o domingo da semana do último dia:
   // é o que precisa para contar noites e horas da semana.
@@ -231,7 +238,7 @@ export default function PrevisaoEscala() {
   const carregar = useCallback(async () => {
     setErro("");
     const { data: usuario } = await supabase.auth.getUser();
-    const [rp, rprev, rdias, raj, rcal, rcob, rpres, rperfil] = await Promise.all([
+    const [rp, rprev, rdias, raj, rcal, rcob, rpres, rperfil, rpad, rvag, rcobi] = await Promise.all([
       // Todo mundo: os ativos na lista, os outros em "Outras pessoas".
       supabase.from("pessoas").select("*").order("nome"),
       supabase.from("previsoes_escala").select("*").gte("dia", de).lte("dia", ate),
@@ -242,11 +249,16 @@ export default function PrevisaoEscala() {
       supabase.from("presencas_diarias").select("pessoa_id, dia, papel_no_dia, hora_entrada, hora_saida")
         .gte("dia", iso(somaDias(hoje, -60))).lte("dia", ate),
       usuario?.user ? supabase.from("perfis").select("nome, is_admin").eq("id", usuario.user.id).maybeSingle() : Promise.resolve({ data: null }),
+      // Escala padrão, vagas e quem cobre (migração 241).
+      supabase.from("escala_padrao").select("*"),
+      supabase.from("vagas_escala").select("*").gte("dia", dias[0]).lte("dia", dias[dias.length - 1]),
+      supabase.from("coberturas_intervalo").select("*").gte("dia", dias[0]).lte("dia", dias[dias.length - 1]),
     ]);
     const falta = [rprev, rcob].find((r) => r.error);
     if (rp.error) setErro(rp.error.message);
     else if (falta) setErro(/cobertura_minima|entrada|papel_no_dia/.test(falta.error.message)
       ? "Falta rodar a migração 215 no Supabase." : falta.error.message);
+    else if (rpad.error || rvag.error || rcobi.error) setErro("Falta rodar a migração 241 no Supabase (escala padrão).");
     setDados({
       pessoas: (rp.data || []).filter((p) => p.ativo).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" })),
       inativos: (rp.data || []).filter((p) => !p.ativo).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" })),
@@ -257,13 +269,16 @@ export default function PrevisaoEscala() {
       regras: rcob.data || [],
       presencas: rpres.data || [],
       eu: { nome: rperfil.data?.nome || "", admin: !!rperfil.data?.is_admin },
+      padrao: rpad.data || [],
+      vagas: rvag.data || [],
+      coberturas: rcobi.data || [],
     });
   }, [de, ate, dias, hoje]);
   useEffect(() => { carregar(); }, [carregar]);
 
   if (!dados) return <div style={{ fontSize: 13, color: "#8A8778", display: "flex", gap: 8, alignItems: "center" }}><Loader2 size={15} /> Carregando…</div>;
 
-  const { pessoas, inativos, prev, status, ajustes, cal, regras, presencas, eu } = dados;
+  const { pessoas, inativos, prev, status, ajustes, cal, regras, presencas, eu, padrao, vagas, coberturas } = dados;
   const statusDe = (dia) => status[dia]?.status || "rascunho";
   // A previsão pode ser mexida até o próprio dia (a janela já começa hoje).
   // Mexer num dia enviado ou aprovado devolve o dia para rascunho: ele
@@ -296,7 +311,8 @@ export default function PrevisaoEscala() {
 
   const resumoDias = dias.map((d) => {
     const a = analise(d);
-    return { dia: d, fechada: casaFechada(d, cal), vazio: a.turnos.length === 0, problemas: a.descobertas.length };
+    const vagasAbertas = vagas.filter((v) => v.dia === d).length;
+    return { dia: d, fechada: casaFechada(d, cal), vazio: a.turnos.length === 0 && !vagasAbertas, problemas: a.descobertas.length + vagasAbertas };
   });
   const atual = analise(diaSel);
   const esp = diaEspecial(diaSel, cal);
@@ -434,6 +450,11 @@ export default function PrevisaoEscala() {
 
   const enviar = async () => {
     if (!paraEnviar.length) return;
+    const comVaga = paraEnviar.filter((d) => vagas.some((v) => v.dia === d));
+    if (comVaga.length) {
+      setErro(`Ainda tem vaga de diarista sem pessoa em ${comVaga.map((d) => `${DIAS_SEM[lerData(d).getDay()]} ${br(lerData(d))}`).join(", ")}. Escolha a pessoa ou tire a vaga antes de enviar.`);
+      return;
+    }
     const comentario = window.prompt(`Enviar a previsão de ${br(lerData(paraEnviar[0]))} a ${br(lerData(paraEnviar[paraEnviar.length - 1]))} para aprovação?${totalAlertas ? `\n\nAinda há ${totalAlertas} faixa(s) descoberta(s). Se quiser, explique:` : "\n\nComentário (opcional):"}`, "");
     if (comentario === null) return;
     setOcupado(true);
@@ -546,6 +567,11 @@ export default function PrevisaoEscala() {
               {eu.admin && st === "aprovada" && <> <button onClick={() => reabrir(diaSel)} style={linkBtn}><RotateCcw size={12} /> Reabrir</button></>}
             </div>
           )}
+
+          {/* Escala padrão, vagas, quadro do dia e quem cobre (EscalaPadrao.jsx) */}
+          <PainelPadrao dia={diaSel} turnos={atual.turnos} pessoas={pessoas} presencas={presencas} ajustes={ajustes} cal={cal}
+            padrao={padrao} vagas={vagas} coberturas={coberturas} editavel={editavel} ocupado={ocupado} setOcupado={setOcupado}
+            aoMudar={carregar} setErro={setErro} confirmarMudanca={confirmarMudanca} voltarParaRascunho={voltarParaRascunho} />
 
           {/* Faixas de cobertura */}
           <div style={titulo}>{DIAS_LONGO[lerData(diaSel).getDay()]} {br(lerData(diaSel))} · áreas da casa</div>
@@ -668,6 +694,10 @@ export default function PrevisaoEscala() {
         <div style={{ marginTop: 16 }}>
           <button onClick={() => setMostrarConfig((x) => !x)} style={{ ...linkBtn, display: "inline-flex", gap: 5, alignItems: "center" }}><Settings size={13} /> {mostrarConfig ? "Esconder" : "Cobertura mínima e quem responde pela casa"}</button>
           {mostrarConfig && <ConfigCobertura regras={regras} pessoas={pessoas} aoMudar={carregar} setErro={setErro} />}
+          <div style={{ marginTop: 10 }}>
+            <button onClick={() => setMostrarPadrao((x) => !x)} style={{ ...linkBtn, display: "inline-flex", gap: 5, alignItems: "center" }}><Settings size={13} /> {mostrarPadrao ? "Esconder" : "Escala padrão da semana"}</button>
+            {mostrarPadrao && <EditorPadrao padrao={padrao} pessoas={pessoas} aoMudar={carregar} setErro={setErro} />}
+          </div>
         </div>
       )}
     </div>
