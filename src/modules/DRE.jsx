@@ -3,12 +3,14 @@ import React, { useState, useEffect, useCallback } from "react";
 import {
   Loader2, AlertTriangle, RefreshCw, Plus, Trash2, Check,
   Calculator, Package, Tag, Settings, List, Lock, Pencil, Power, Eye, Printer,
-  ChevronDown, ChevronRight, BarChart3,
+  ChevronDown, ChevronRight, BarChart3, Target,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { podeEditar } from "../lib/permissoes";
 // Aba "Despesas": para onde vai o dinheiro, por mês, 3 ou 6 meses.
 import DREDespesas from "./DREDespesas";
+// Aba "Índices": cada grupo de gasto em % do faturamento, contra a meta.
+import DREIndices from "./DREIndices";
 
 // ---------------------------------------------------------------------
 // DRE — Demonstrativo de Resultado
@@ -49,6 +51,7 @@ async function abrirNota(caminho) {
 
 const ABAS = [
   { chave: "dre",         label: "Demonstrativo", icone: Calculator },
+  { chave: "indices",     label: "Índices",       icone: Target },
   { chave: "despesas",    label: "Despesas",      icone: BarChart3 },
   { chave: "classificar", label: "Classificar",   icone: Tag },
   { chave: "lancamentos", label: "Lançamentos",   icone: Plus },
@@ -140,6 +143,7 @@ export default function DRE({ permissoes, abaInicial, onAba }) {
       </div>
 
       {aba === "dre" && <Demonstrativo irPara={setAba} />}
+      {aba === "indices" && <DREIndices admin={admin} irPara={setAba} />}
       {aba === "despesas" && <DREDespesas irPara={setAba} />}
       {aba === "classificar" && <Classificar editar={editar} />}
       {aba === "lancamentos" && <Lancamentos editar={editar} />}
