@@ -497,6 +497,47 @@ function analisarFolha(texto, regras) {
 // =====================================================================
 // A tela
 // =====================================================================
+// ---------------------------------------------------------------------------
+// Período do quadro "De que é feita a folha"
+// ---------------------------------------------------------------------------
+// Guardado como dois meses "YYYY-MM" (de / até), que é o que o campo de
+// calendário (input type="month") devolve. As consultas no banco recebem
+// o primeiro dia do "de" e o último dia do "até".
+function mesISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function periodoDosUltimos(n) {
+  const hoje = new Date();
+  return { de: mesISO(new Date(hoje.getFullYear(), hoje.getMonth() - (n - 1), 1)), ate: mesISO(hoje) };
+}
+function periodoDoMes(desloc) {
+  const hoje = new Date();
+  const m = mesISO(new Date(hoje.getFullYear(), hoje.getMonth() - desloc, 1));
+  return { de: m, ate: m };
+}
+function limitesDoPeriodo(p) {
+  // Se alguém inverter os campos, troca em vez de devolver vazio.
+  const [a, b] = p.de <= p.ate ? [p.de, p.ate] : [p.ate, p.de];
+  const [ab, mb] = b.split("-").map(Number);
+  const ultimo = new Date(ab, mb, 0).getDate();
+  return { ini: `${a}-01`, fim: `${b}-${String(ultimo).padStart(2, "0")}` };
+}
+function textoDoPeriodo(p) {
+  const [a, b] = p.de <= p.ate ? [p.de, p.ate] : [p.ate, p.de];
+  if (a === b) return competenciaTexto(a);
+  const [aa, ma] = a.split("-").map(Number);
+  const [ab, mb] = b.split("-").map(Number);
+  const meses = (ab - aa) * 12 + (mb - ma) + 1;
+  return `${competenciaTexto(a)} a ${competenciaTexto(b)} · ${meses} meses`;
+}
+const ATALHOS_PERIODO = [
+  { rotulo: "Este mês",    calc: () => periodoDoMes(0) },
+  { rotulo: "Mês passado", calc: () => periodoDoMes(1) },
+  { rotulo: "3 meses",     calc: () => periodoDosUltimos(3) },
+  { rotulo: "6 meses",     calc: () => periodoDosUltimos(6) },
+  { rotulo: "12 meses",    calc: () => periodoDosUltimos(12) },
+];
+
 export default function FolhaPagamento() {
   const [fase, setFase] = useState("vazio");      // vazio | lendo | conferindo | lancando
   const [erro, setErro] = useState("");
@@ -528,7 +569,9 @@ export default function FolhaPagamento() {
   const [linhasEdit, setLinhasEdit] = useState([]);    // as rubricas em edição
   const [repetidas, setRepetidas] = useState([]);      // linhas iguais dentro do mesmo holerite
   const [salvandoEdit, setSalvandoEdit] = useState(false);
-  const [janela, setJanela] = useState(12);            // meses olhados pra trás
+  // Período do quadro "De que é feita a folha": de um mês até outro,
+  // escolhido no calendário. Começa nos últimos 12 meses.
+  const [periodo, setPeriodo] = useState(() => periodoDosUltimos(12));
   const inputArquivo = useRef(null);
 
   // `silencioso` = recarrega sem apagar a tela. No primeiro carregamento
@@ -554,20 +597,17 @@ export default function FolhaPagamento() {
   // De que é feita a folha. Consulta separada porque muda de janela sem
   // recarregar o resto da tela.
   const carregarRubricas = useCallback(async () => {
-    const hoje = new Date();
-    const ini = new Date(hoje.getFullYear(), hoje.getMonth() - (janela - 1), 1);
-    const fim = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0);
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const { ini, fim } = limitesDoPeriodo(periodo);
     const [{ data }, { data: conf }, { data: hol }] = await Promise.all([
-      supabase.rpc("rubricas_da_folha", { p_inicio: iso(ini), p_fim: iso(fim) }),
-      supabase.rpc("conferencia_rubricas", { p_inicio: iso(ini), p_fim: iso(fim) }),
-      supabase.rpc("holerites_baixados", { p_inicio: iso(ini), p_fim: iso(fim) }),
+      supabase.rpc("rubricas_da_folha", { p_inicio: ini, p_fim: fim }),
+      supabase.rpc("conferencia_rubricas", { p_inicio: ini, p_fim: fim }),
+      supabase.rpc("holerites_baixados", { p_inicio: ini, p_fim: fim }),
     ]);
     setRubricas(data || []);
     setDivergencias(conf || []);
     setHolerites(hol || []);
     setOrigem({});
-  }, [janela]);
+  }, [periodo]);
 
   useEffect(() => { carregarRubricas(); }, [carregarRubricas, historico]);
 
@@ -979,12 +1019,9 @@ export default function FolhaPagamento() {
   const verOrigem = async (chave) => {
     if (origem[chave]) { setOrigem((o) => { const n = { ...o }; delete n[chave]; return n; }); return; }
     setAbrindoOrigem(chave);
-    const hoje = new Date();
-    const ini = new Date(hoje.getFullYear(), hoje.getMonth() - (janela - 1), 1);
-    const fim = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0);
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const { ini, fim } = limitesDoPeriodo(periodo);
     const { data, error } = await supabase.rpc("origem_da_rubrica",
-      { p_chave: chave, p_inicio: iso(ini), p_fim: iso(fim) });
+      { p_chave: chave, p_inicio: ini, p_fim: fim });
     setAbrindoOrigem(null);
     if (error) { setErro(error.message); return; }
     setOrigem((o) => ({ ...o, [chave]: data || [] }));
@@ -1629,17 +1666,40 @@ export default function FolhaPagamento() {
                         alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <span>De que é feita a folha</span>
             <span style={{ display: "flex", gap: 7, alignItems: "center" }}>
-              <select value={janela} onChange={(e) => setJanela(Number(e.target.value))}
-                style={{ ...inputStyle, padding: "5px 8px", fontSize: 11, textTransform: "none",
-                         fontWeight: 600, letterSpacing: 0 }}>
-                <option value={3}>últimos 3 meses</option>
-                <option value={6}>últimos 6 meses</option>
-                <option value={12}>últimos 12 meses</option>
-              </select>
+              <span style={{ fontSize: 11, fontWeight: 600, textTransform: "none", letterSpacing: 0 }}>de</span>
+              <input type="month" value={periodo.de} max={periodo.ate}
+                onChange={(e) => e.target.value && setPeriodo((p) => ({ ...p, de: e.target.value }))}
+                style={{ ...inputStyle, padding: "5px 8px", fontSize: 11, width: "auto" }} />
+              <span style={{ fontSize: 11, fontWeight: 600, textTransform: "none", letterSpacing: 0 }}>até</span>
+              <input type="month" value={periodo.ate} min={periodo.de}
+                onChange={(e) => e.target.value && setPeriodo((p) => ({ ...p, ate: e.target.value }))}
+                style={{ ...inputStyle, padding: "5px 8px", fontSize: 11, width: "auto" }} />
               <button onClick={atualizar} disabled={atualizando}
                 style={{ ...btnClaro, textTransform: "none", letterSpacing: 0 }}>
                 {atualizando ? <><Loader2 size={12} /> atualizando…</> : <><RotateCcw size={12} /> Atualizar</>}
               </button>
+            </span>
+          </div>
+
+          {/* Atalhos do período. O calendário acima escolhe qualquer intervalo;
+              estes botões só preenchem os dois campos de uma vez. */}
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center",
+                        padding: "10px 16px 0", fontSize: 11, color: "#666" }}>
+            <span style={{ fontWeight: 600 }}>Atalhos:</span>
+            {ATALHOS_PERIODO.map((a) => {
+              const alvo = a.calc();
+              const ativo = alvo.de === periodo.de && alvo.ate === periodo.ate;
+              return (
+                <button key={a.rotulo} onClick={() => setPeriodo(alvo)}
+                  style={{ ...btnClaro, textTransform: "none", letterSpacing: 0, fontSize: 11,
+                           padding: "4px 9px",
+                           ...(ativo ? { background: "#F5C518", borderColor: "#F5C518", color: "#2a2418" } : {}) }}>
+                  {a.rotulo}
+                </button>
+              );
+            })}
+            <span style={{ marginLeft: 4 }}>
+              Mostrando: <b>{textoDoPeriodo(periodo)}</b>
             </span>
           </div>
 
