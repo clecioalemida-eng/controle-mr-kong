@@ -79,9 +79,14 @@ function dataProvavel(d) {
   return bons[0] || null;
 }
 
+// A última leitura fica guardada: ao voltar de uma conferência a triagem
+// aparece na hora (e a tela volta para onde você estava), e se atualiza
+// por baixo em seguida.
+let leituraGuardada = null;
+
 export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }) {
   const pendentes = useMemo(() => (documentos || []).filter((d) => d.status === "aguardando_confirmacao"), [documentos]);
-  const [base, setBase] = useState(null);
+  const [base, setBase] = useState(leituraGuardada);
   const [erro, setErro] = useState("");
   const [aberto, setAberto] = useState(true);
   const [ocupado, setOcupado] = useState(null);     // id da nota sendo gravada, ou "lote"
@@ -112,10 +117,12 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
     ]);
     if (it.error) { setErro(it.error.message); return; }
     const embs = (await buscarEmbalagens(true)) || {};
-    setBase({
+    const nova = {
       itens: it.data || [], insumos: ins.data || [], regras: reg.data || [], nao: nao.data || [],
       sinonimos: sin.data || [], contas: cps.data || [], docs: docs.data || [], maiorNota: Number(maior.data?.[0]?.valor_total) || 0, embs,
-    });
+    };
+    leituraGuardada = nova;
+    setBase(nova);
     if (!fp.error && fp.data?.length) setListaFormas(fp.data);
   }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { carregar(); }, [carregar]);
