@@ -216,13 +216,48 @@ const DESCONTOS_HOLERITE = [
   "adiantamento", "adiant", "inss", "irrf", "imposto de renda", "falta", "atraso",
   "pensao", "desconto", "desc ", "contrib sindical", "sindical", "plano de saude",
   "farmacia", "emprestimo", "consignado", "seguro", "coparticipacao", "arredondamento",
+  "assistencial", "confederativa", "mensalidade sindical",
 ];
 function ehDesconto(rotulo) {
   const t = " " + semAcento(rotulo) + " ";
   return DESCONTOS_HOLERITE.some((d) => t.includes(d));
 }
-// Linha de rubrica: começa com o código (2 ou 3 dígitos) e termina em dinheiro.
-const RE_RUBRICA = /^(\d{2,3})\s+(.*)$/;
+// Linha de rubrica: começa com o código (1 a 3 dígitos) e termina em dinheiro.
+// O contador novo (desde ago/2026) numera "1 SALARIO BASE", "9 ADIC
+// PRODUTIVIDADE", "5 INSS" — com 1 dígito só. Exigir 2 dígitos fazia o
+// salário base sumir do holerite sem aviso nenhum.
+const RE_RUBRICA = /^(\d{1,3})\s+(.*)$/;
+// Linha que começa com dinheiro: é onde o contador imprime os totais.
+const RE_LINHA_DE_VALOR = /^\d{1,3}(?:\.\d{3})*,\d{2}\b/;
+
+// O PDF do contador novo traz as DUAS vias na mesma página: o
+// "DEMONSTRATIVO DE PAGAMENTO" e, logo embaixo, o "RECIBO DE PAGAMENTO",
+// com as mesmas rubricas. A checagem de página repetida não pega isso,
+// porque é uma página só. Lê só até o começo da segunda via.
+function soPrimeiraVia(linhas) {
+  const cabecalhos = [];
+  linhas.forEach((l, i) => {
+    if (/(demonstrativo de pagamento|recibo de pagamento|recibo de salario)/.test(semAcento(l))) cabecalhos.push(i);
+  });
+  if (cabecalhos.length >= 2 && cabecalhos[1] > cabecalhos[0] + 3) return linhas.slice(0, cabecalhos[1]);
+  return linhas;
+}
+
+// O total de vencimentos que o próprio contador imprimiu. É a verdade do
+// holerite: se a soma que eu fiz não bate com ele, quem errou fui eu.
+//   "Total Vencimentos Total Descontos" ... "3.387,95 1.821,37"
+//   "MENSAGENS Total dos Vencimentos Total dos Descontos DATA" / "2.066,16 173,40"
+function totalImpresso(linhas) {
+  const i = linhas.findIndex((l) => /total (dos |de )?vencimentos/.test(semAcento(l)));
+  if (i < 0) return null;
+  for (let j = i + 1; j <= Math.min(i + 4, linhas.length - 1); j++) {
+    if (RE_LINHA_DE_VALOR.test(linhas[j])) {
+      const v = valoresDaLinha(linhas[j])[0];
+      if (v > 0) return v;
+    }
+  }
+  return null;
+}
 
 function pareceHolerite(linhas) {
   const comCodigo = linhas.filter((l) => RE_RUBRICA.test(l) && valoresDaLinha(l).length > 0).length;
@@ -303,7 +338,10 @@ function rotuloLimpo(rotulo, codigo) {
   if (codigo && t.startsWith(codigo)) t = t.slice(codigo.length);
   t = t.replace(/^[\s.\-]+/, "");
   let partes = t.split(/\s+/).filter(Boolean);
-  while (partes.length > 0 && /^\d{1,3}(?:\.\d{3})*(?:[.,]\d+)?\.?$/.test(partes[partes.length - 1])) {
+  // "INSS 12,00%." — a alíquota muda de pessoa pra pessoa e não é nome.
+  // "HORAS EXTRAS 60%" fica: ali o percentual é parte do nome.
+  while (partes.length > 0 && (/^\d{1,3}(?:\.\d{3})*(?:[.,]\d+)?\.?$/.test(partes[partes.length - 1]) ||
+         /^\d{1,2},\d{2}%\.?$/.test(partes[partes.length - 1]))) {
     partes.pop();
   }
   // Se sobrou só número (a linha veio quebrada e o nome ficou noutro
@@ -353,30 +391,52 @@ function soPessoa(nome) {
 }
 
 function analisarHolerite(texto, nomeArquivo) {
-  const linhas = String(texto || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const todasLinhas = String(texto || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const linhas = soPrimeiraVia(todasLinhas);
   const proventos = [];
   const descontos = [];
-  const soltos = [];
+  const vistas = new Set();
 
-  linhas.forEach((linha) => {
+  linhas.forEach((linha, i) => {
     const valores = valoresDaLinha(linha);
     if (valores.length === 0) return;
     const valor = valores[valores.length - 1];
     if (!valor || valor <= 0) return;
     const m = linha.match(RE_RUBRICA);
-    if (!m) { soltos.push(valor); return; }
-    const rotulo = linha.replace(/[\d.,]+\s*$/, "").replace(/[.\s]{3,}/g, " ").trim() || linha;
+    if (!m) return;
+    let rotulo = linha.replace(/[\d.,]+\s*$/, "").replace(/[.\s]{3,}/g, " ").trim() || linha;
+    // O PDF às vezes quebra a linha: "16 33,29" e, embaixo,
+    // "CONTRIBUICAO ASSISTENCIAL". Sem letra no rótulo, o nome está na
+    // linha de baixo (ou na de cima) — e sem nome não dá pra saber se é
+    // provento ou desconto.
+    if (!/[a-zA-Z]{3,}/.test(rotulo.replace(/^\d+/, ""))) {
+      const vizinha = [linhas[i + 1], linhas[i - 1]].find((l) =>
+        l && /^[A-Za-zÀ-ú(][A-Za-zÀ-ú0-9 ()%.\-]+$/.test(l) && valoresDaLinha(l).length === 0 &&
+        !/(total|rubrica|mensagem|valor|sal\.base)/i.test(l));
+      // Fica só código + nome: a referência ("7.", "12,35") não é nome.
+      if (vizinha) rotulo = `${m[1]} ${vizinha}`;
+    }
+    // Mesma rubrica, mesmo valor, duas vezes: é a segunda via que escapou.
+    const marca = `${m[1]}|${round2(valor)}`;
+    if (vistas.has(marca)) return;
+    vistas.add(marca);
     const limpo = rotuloLimpo(rotulo, m[1]);
     (ehDesconto(rotulo) ? descontos : proventos).push({ rotulo, codigo: m[1], limpo, valor });
   });
 
-  const somaProventos = round2(proventos.reduce((t, r) => t + r.valor, 0));
+  const somaLida = round2(proventos.reduce((t, r) => t + r.valor, 0));
   const somaDescontos = round2(descontos.reduce((t, r) => t + r.valor, 0));
-  const liquido = round2(somaProventos - somaDescontos);
+  const impresso = totalImpresso(linhas);
 
-  // A conferência: os totais impressos batem com a minha soma?
+  // O valor que vai pro DRE é o total impresso pelo contador, quando ele
+  // existe. A soma das rubricas serve pra conferir: se bate, a leitura
+  // linha por linha também está certa.
+  const somaProventos = impresso != null ? round2(impresso) : somaLida;
+  const liquido = round2(somaProventos - somaDescontos);
   const todos = linhas.flatMap(valoresDaLinha).map(round2);
-  const bateBruto = somaProventos > 0 && todos.some((v) => Math.abs(v - somaProventos) < 0.02);
+  const bateBruto = impresso != null
+    ? Math.abs(somaLida - impresso) < 0.02
+    : somaLida > 0 && todos.some((v) => Math.abs(v - somaLida) < 0.02);
   const bateLiquido = liquido > 0 && todos.some((v) => Math.abs(v - liquido) < 0.02);
 
   return {
@@ -384,7 +444,7 @@ function analisarHolerite(texto, nomeArquivo) {
     pessoa: pessoaDoNome(nomeArquivo, linhas),
     competencia: competenciaDoNome(nomeArquivo) || competenciaDoTexto(linhas),
     proventos, descontos,
-    somaProventos, somaDescontos, liquido,
+    somaProventos, somaLida, totalImpresso: impresso, somaDescontos, liquido,
     bateBruto, bateLiquido,
   };
 }
@@ -704,6 +764,12 @@ export default function FolhaPagamento() {
           continue;
         }
         quantasPessoas += 1;
+        if (h.totalImpresso != null && !h.bateBruto) {
+          novosAvisos.push(
+            `"${file.name}": lancei o total impresso no holerite (${brl(h.totalImpresso)}), ` +
+            `mas as rubricas que eu li somam ${brl(h.somaLida)}. Confira o detalhe dessa pessoa.`
+          );
+        }
         novosItens.push({
           id: `hol-${file.name}-${novosItens.length}`,
           rubrica: h.pessoa || file.name.replace(/\.pdf$/i, ""),
