@@ -72,7 +72,7 @@ function motivoBonito(m) {
   return m.replace(/_+/g, " ");
 }
 
-const CANAIS = ["Mesa", "Delivery próprio", "Retirada", "iFood", "Keeta"];
+const CANAIS = ["Mesa", "Delivery próprio", "Retirada", "iFood", "Keeta", "99Food"];
 const ETAPAS = [["abertura", "Entrada"], ["fechamento", "Saída"]];
 
 // ---------------------------------------------------------------------------
@@ -207,7 +207,7 @@ const NOME_DIA = { 1: "Seg", 2: "Ter", 3: "Qua", 4: "Qui", 5: "Sex", 6: "Sáb", 
 const NOME_DIA_LONGO = { 1: "Segunda", 2: "Terça", 3: "Quarta", 4: "Quinta", 5: "Sexta", 6: "Sábado", 7: "Domingo" };
 // Horas da noite, na ordem em que acontecem (17h até 04h).
 const HORAS_NOITE = [17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4];
-const CANAIS_ENTREGA = [["Delivery próprio", "#2A78D6"], ["iFood", "#E5484D"], ["Keeta", "#F2B233"]];
+const CANAIS_ENTREGA = [["Delivery próprio", "#2A78D6"], ["iFood", "#E5484D"], ["Keeta", "#F2B233"], ["99Food", "#F5821F"]];
 const NOME_GRUPO = { entrega: "Entrega", salao: "Salão", retirada: "Retirada" };
 
 function num1(v) { return (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
@@ -364,7 +364,7 @@ function RitmoDaSemana({ ritmo, cancelados, modo, onBaixar, baixando }) {
         <div style={cardStyle}>
           <div style={tituloStyle}>Entregas por dia da semana</div>
           <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: -4, marginBottom: 8 }}>
-            Média de entregas por noite (Delivery próprio + iFood + Keeta)
+            Média de entregas por noite (Delivery próprio + iFood + Keeta + 99Food)
           </div>
           {r.melhorEnt && r.melhorEnt.total > 0 && (
             <span style={destaqueStyle}>{NOME_DIA_LONGO[r.melhorEnt.d]} é o dia mais forte: {num1(r.melhorEnt.total)} entregas por noite</span>
