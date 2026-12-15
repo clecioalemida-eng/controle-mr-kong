@@ -111,6 +111,9 @@ export default function Insumos({ permissoes }) {
   // (e envelhece calado) ou a ficha do copo consome laranja em kg, e ai
   // nao da pra saber quanto custa o litro.
   const [editandoComposto, setEditandoComposto] = useState(null); // id do insumo
+  // Painel "Fichas técnicas com este insumo": colocar, ajustar e tirar o
+  // insumo das fichas sem sair desta tela.
+  const [abrindoFichas, setAbrindoFichas] = useState(null); // id do insumo
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -155,12 +158,14 @@ export default function Insumos({ permissoes }) {
     return insumos.filter((i) => {
       if (q && !chaveNome(i.nome).includes(q)) return false;
       if (filtro === "semcusto" && Number(i.custo_medio_atual)) return false;
-      if (filtro === "semficha" && usos[i.id]) return false;
+      // Quem está com o painel de fichas aberto continua na lista mesmo
+      // depois de entrar numa ficha; senão a linha some no meio do trabalho.
+      if (filtro === "semficha" && usos[i.id] && i.id !== abrindoFichas) return false;
       if (filtro === "semsetor" && (setores[i.id] || []).length) return false;
       if (filtro.startsWith("setor:") && !(setores[i.id] || []).includes(filtro.slice(6))) return false;
       return true;
     }).sort(porNome);
-  }, [insumos, busca, filtro, usos, setores]);
+  }, [insumos, busca, filtro, usos, setores, abrindoFichas]);
 
   const salvarCampo = async (insumo, campo, valorBruto) => {
     setErro("");
@@ -385,9 +390,24 @@ export default function Insumos({ permissoes }) {
                   )}
                 </div>
 
-                <div style={{ fontSize: 11, color: "#8A8778", minWidth: 78, textAlign: "right" }}>
-                  {usos[i.id] ? `${usos[i.id]} ficha${usos[i.id] > 1 ? "s" : ""}` : "sem ficha"}
-                </div>
+                {editar ? (
+                  <button onClick={() => setAbrindoFichas(abrindoFichas === i.id ? null : i.id)}
+                    title="Em quais fichas técnicas este insumo entra"
+                    style={{
+                      border: usos[i.id] ? "1px solid #C9D8F2" : "1px dashed #C98F87",
+                      background: usos[i.id] ? "#EEF4FF" : "#FFF7F5",
+                      color: usos[i.id] ? "#2C4C8F" : "#A32D2D",
+                      outline: abrindoFichas === i.id ? "2px solid #22231F" : "none",
+                      borderRadius: 999, padding: "3px 10px", fontSize: 10.5, fontWeight: 700,
+                      cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", flexShrink: 0,
+                    }}>
+                    {usos[i.id] ? `${usos[i.id]} ficha${usos[i.id] > 1 ? "s" : ""} ›` : "sem ficha ＋"}
+                  </button>
+                ) : (
+                  <div style={{ fontSize: 11, color: "#8A8778", minWidth: 78, textAlign: "right" }}>
+                    {usos[i.id] ? `${usos[i.id]} ficha${usos[i.id] > 1 ? "s" : ""}` : "sem ficha"}
+                  </div>
+                )}
 
                 <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
                   {(setores[i.id] || []).length === 0 ? (
@@ -431,6 +451,14 @@ export default function Insumos({ permissoes }) {
                   <button onClick={() => remover(i)} style={iconBtnPeq} title="Excluir insumo">
                     <Trash2 size={13} />
                   </button>
+                )}
+
+                {abrindoFichas === i.id && (
+                  <FichasDoInsumo
+                    insumo={i}
+                    onFechar={() => setAbrindoFichas(null)}
+                    onContagem={(n) => setUsos((atual) => ({ ...atual, [i.id]: n }))}
+                  />
                 )}
 
                 {editandoComposto === i.id && (
@@ -1925,6 +1953,216 @@ function JuntarComOutro({ insumo, insumos, fichas, onFechar, onPronto }) {
 
       {erroLocal && <div style={{ fontSize: 12, color: "#A32D2D", marginTop: 8 }}>{erroLocal}</div>}
       <button onClick={onFechar} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", fontWeight: 400, marginTop: 8 }}>fechar</button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Fichas técnicas com este insumo
+//
+// Antes, para pôr um insumo em cinco pratos era preciso abrir cinco
+// fichas, uma por uma, na aba Fichas técnicas. Aqui é o caminho inverso:
+// parte do insumo, mostra onde ele já está (com quantidade e quanto soma
+// no custo do prato) e deixa marcar vários pratos de uma vez.
+//
+// É a mesma tabela `prato_insumos` das Fichas técnicas — o que entra aqui
+// aparece lá, e o custo do prato e o CMV mudam na hora. Ela tem chave
+// única (prato, insumo), então colocar num prato que já tem o insumo só
+// troca a quantidade, nunca duplica.
+//
+// A quantidade é sempre na unidade do insumo (kg, un, l…), como na ficha.
+// ---------------------------------------------------------------------
+function FichasDoInsumo({ insumo, onFechar, onContagem }) {
+  const [usos, setUsos] = useState(null);       // [{ id, prato_id, nome, ativo, quantidade }]
+  const [pratos, setPratos] = useState([]);     // pratos ativos
+  const [busca, setBusca] = useState("");
+  const [marcados, setMarcados] = useState({}); // prato_id -> texto da quantidade
+  const [salvando, setSalvando] = useState(false);
+  const [erroLocal, setErroLocal] = useState("");
+  const [feito, setFeito] = useState("");
+
+  const custo = Number(insumo.custo_medio_atual) || 0;
+  const un = insumo.unidade;
+  const reais = (q) => (Number(q) || 0) * custo;
+
+  const carregar = useCallback(async () => {
+    const [{ data: pi, error: e1 }, { data: ps, error: e2 }] = await Promise.all([
+      supabase.from("prato_insumos")
+        .select("id, prato_id, quantidade, prato:pratos(nome, ativo)")
+        .eq("insumo_id", insumo.id),
+      supabase.from("pratos").select("id, nome").eq("ativo", true),
+    ]);
+    if (e1 || e2) { setErroLocal((e1 || e2).message); setUsos([]); return; }
+    const lista = (pi || []).map((r) => ({
+      id: r.id, prato_id: r.prato_id, quantidade: Number(r.quantidade) || 0,
+      nome: r.prato?.nome || "(prato apagado)", ativo: r.prato?.ativo !== false,
+    })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" }));
+    setUsos(lista);
+    setPratos([...(ps || [])].sort(porNome));
+    onContagem(lista.length);
+  }, [insumo.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  const jaEsta = useMemo(() => new Set((usos || []).map((u) => u.prato_id)), [usos]);
+
+  const resultados = useMemo(() => {
+    const termos = semAcentoIns(busca).split(/\s+/).filter(Boolean);
+    if (termos.length === 0) return [];
+    return pratos
+      .filter((p) => !jaEsta.has(p.id))
+      .filter((p) => termos.every((t) => semAcentoIns(p.nome).includes(t)))
+      .slice(0, 30);
+  }, [pratos, busca, jaEsta]);
+
+  // Os marcados continuam visíveis mesmo quando a busca muda.
+  const marcadosLista = pratos.filter((p) => marcados[p.id] !== undefined && !jaEsta.has(p.id));
+  const visiveis = [...marcadosLista, ...resultados.filter((p) => marcados[p.id] === undefined)];
+
+  const alternar = (p) => setMarcados((atual) => {
+    const novo = { ...atual };
+    if (novo[p.id] !== undefined) delete novo[p.id]; else novo[p.id] = "";
+    return novo;
+  });
+
+  const mudarQuantidade = async (u, texto) => {
+    const q = numeroBR(texto);
+    if (q === null || q === u.quantidade) return;
+    if (q <= 0) { setErroLocal("Quantidade precisa ser maior que zero. Para sair da ficha, use \"tirar\"."); return; }
+    setErroLocal(""); setFeito("");
+    const { error } = await supabase.from("prato_insumos").update({ quantidade: q }).eq("id", u.id);
+    if (error) { setErroLocal(error.message); return; }
+    setUsos((atual) => atual.map((x) => (x.id === u.id ? { ...x, quantidade: q } : x)));
+    setFeito(`Quantidade em "${u.nome}" salva.`);
+  };
+
+  const tirar = async (u) => {
+    if (!window.confirm(`Tirar "${insumo.nome}" da ficha de "${u.nome}"?\n\nO custo do prato fica ${brl(reais(u.quantidade))} mais barato.`)) return;
+    setErroLocal(""); setFeito("");
+    const { error } = await supabase.from("prato_insumos").delete().eq("id", u.id);
+    if (error) { setErroLocal(error.message); return; }
+    const resto = usos.filter((x) => x.id !== u.id);
+    setUsos(resto);
+    onContagem(resto.length);
+    setFeito(`Saiu da ficha de "${u.nome}".`);
+  };
+
+  const colocar = async () => {
+    const alvos = marcadosLista.map((p) => ({ p, q: numeroBR(marcados[p.id]) }));
+    if (alvos.length === 0) return;
+    const semQtd = alvos.filter((a) => !(a.q > 0));
+    if (semQtd.length) {
+      setErroLocal(`Falta a quantidade (em ${un}) em: ${semQtd.map((a) => a.p.nome).join(", ")}.`);
+      return;
+    }
+    setSalvando(true); setErroLocal(""); setFeito("");
+    const { error } = await supabase.from("prato_insumos").upsert(
+      alvos.map((a) => ({ prato_id: a.p.id, insumo_id: insumo.id, quantidade: a.q })),
+      { onConflict: "prato_id,insumo_id" },
+    );
+    setSalvando(false);
+    if (error) { setErroLocal(error.message); return; }
+    setMarcados({});
+    setBusca("");
+    setFeito(`"${insumo.nome}" entrou em ${alvos.length} ficha${alvos.length > 1 ? "s" : ""}.`);
+    carregar();
+  };
+
+  const qtdInput = { width: 70, border: "1px solid #E8E2D2", borderRadius: 6, padding: "4px 6px",
+                     fontSize: 12.5, textAlign: "right", fontFamily: "inherit", background: "#FFFFFF" };
+  const rotulo = { fontSize: 10, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase",
+                   color: "#8A8778", marginBottom: 6 };
+
+  return (
+    <div style={{ width: "100%", background: "#FFFFFF", border: "1px solid #22231F", borderRadius: 11, padding: 13, marginTop: 8 }}>
+      <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 9 }}>Fichas técnicas com "{insumo.nome}"</div>
+
+      {!custo && (
+        <div style={{ fontSize: 11.5, color: "#7A6A1E", background: "#FBF3D9", borderRadius: 7, padding: "6px 9px", marginBottom: 9 }}>
+          Este insumo está com custo zero: ele entra na ficha, mas não soma nada no custo do prato até você preencher o preço.
+        </div>
+      )}
+
+      <div style={{ background: "#FCFAF3", border: "1px solid #F0EBDD", borderRadius: 8, padding: "9px 11px", marginBottom: 12 }}>
+        <div style={rotulo}>Está em</div>
+        {usos === null ? (
+          <div style={{ fontSize: 12.5, color: "#8A8778" }}>Carregando…</div>
+        ) : usos.length === 0 ? (
+          <div style={{ fontSize: 12.5, color: "#8A8778" }}>Em nenhuma ficha ainda.</div>
+        ) : usos.map((u, k) => (
+          <div key={u.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5,
+                                   padding: "4px 0", borderTop: k ? "1px solid #F0EBDD" : "none" }}>
+            <span style={{ flex: 1, minWidth: 160 }}>
+              {u.nome}
+              {!u.ativo && <span style={{ fontSize: 10, color: "#8A8778", marginLeft: 6 }}>(prato inativo)</span>}
+            </span>
+            <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <input key={`${u.id}-${u.quantidade}`} defaultValue={String(u.quantidade).replace(".", ",")}
+                inputMode="decimal" onBlur={(e) => mudarQuantidade(u, e.target.value)} style={qtdInput} />
+              <span style={{ fontSize: 11.5, color: "#8A8778" }}>{un}</span>
+            </span>
+            <span style={{ width: 74, textAlign: "right", color: "#8A8778", fontVariantNumeric: "tabular-nums" }}>{brl(reais(u.quantidade))}</span>
+            <button onClick={() => tirar(u)}
+              style={{ background: "none", border: "none", color: "#A32D2D", fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+              tirar
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div style={rotulo}>Colocar em mais pratos</div>
+      <div style={{ position: "relative", marginBottom: 6 }}>
+        <Search size={14} style={{ position: "absolute", left: 10, top: 9, color: "#8A8778" }} />
+        <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Procure o prato…" autoComplete="off"
+          style={{ ...inputStyle, width: "100%", boxSizing: "border-box", paddingLeft: 30 }} />
+      </div>
+
+      {visiveis.length > 0 && (
+        <div style={{ border: "1px solid #E8E2D2", borderRadius: 8, maxHeight: 260, overflow: "auto" }}>
+          {visiveis.map((p, k) => {
+            const marcado = marcados[p.id] !== undefined;
+            const q = numeroBR(marcados[p.id]);
+            return (
+              <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "6px 10px",
+                                       fontSize: 12.5, borderTop: k ? "1px solid #F4F0E6" : "none",
+                                       background: marcado ? "#F6FAF2" : "#FFFFFF" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 160, cursor: "pointer" }}>
+                  <input type="checkbox" checked={marcado} onChange={() => alternar(p)} />
+                  <span>{p.nome}</span>
+                </label>
+                {marcado && (
+                  <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <input autoFocus value={marcados[p.id]} inputMode="decimal" placeholder="0,000"
+                      onChange={(e) => setMarcados((atual) => ({ ...atual, [p.id]: e.target.value }))}
+                      style={qtdInput} />
+                    <span style={{ fontSize: 11.5, color: "#8A8778", minWidth: 80 }}>
+                      {un}{q > 0 ? ` · ${brl(reais(q))}` : ""}
+                    </span>
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {busca.trim() && resultados.length === 0 && marcadosLista.length === 0 && (
+        <div style={{ fontSize: 12, color: "#8A8778" }}>Nenhum prato ativo com esse nome (ou ele já tem este insumo).</div>
+      )}
+      <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: 6 }}>
+        A quantidade é na unidade do insumo ({un}). O valor do lado é quanto isso soma no custo do prato.
+      </div>
+
+      {erroLocal && <div style={{ fontSize: 12, color: "#A32D2D", marginTop: 8 }}>{erroLocal}</div>}
+      {feito && <div style={{ fontSize: 12, color: "#2E7D32", marginTop: 8 }}>{feito}</div>}
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
+        <button onClick={onFechar} style={{ ...linkBtn, fontSize: 12, color: "#8A8778", fontWeight: 400 }}>fechar</button>
+        {marcadosLista.length > 0 && (
+          <button onClick={colocar} disabled={salvando} style={{ ...btnPrimary, opacity: salvando ? 0.6 : 1 }}>
+            {salvando ? "Colocando…" : `Colocar em ${marcadosLista.length} ficha${marcadosLista.length > 1 ? "s" : ""}`}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
