@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+  Volta do CardápioWeb (OAuth).
+
+  O CardápioWeb não aceita endereço de retorno com "#", e o painel navega
+  por "#". Esta página só recebe ?code=...&state=... e leva para a Tabela
+  de preços, onde a faixa "Conectar CardápioWeb" conclui a conexão.
+  Endereço a cadastrar no CW Devs:
+    https://controle-mr-kong.vercel.app/cardapioweb.html
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="robots" content="noindex" />
+  <title>Voltando para o painel…</title>
+</head>
+<body style="font-family: -apple-system, sans-serif; padding: 40px; color: #444;">
+  Voltando para o painel…
+  <script>
+    (function () {
+      var origem = new URLSearchParams(window.location.search);
+      var destino = new URLSearchParams();
+      ["code", "state", "error", "error_description"].forEach(function (k) {
+        var v = origem.get(k);
+        if (v) destino.set(k, v);
+      });
+      var busca = destino.toString();
+      window.location.replace("/" + (busca ? "?" + busca : "") + "#financeiro/precos/tabela");
+    })();
+  </script>
+</body>
+</html>
