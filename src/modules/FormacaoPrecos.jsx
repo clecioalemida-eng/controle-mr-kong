@@ -32,7 +32,7 @@
 // dado com aquele preço, sem precisar esperar o mês seguinte.
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, AlertTriangle, Check, Search, RefreshCw, Plus, X, Save, ChevronDown, Pencil, Trash2 } from "lucide-react";
-import { supabase } from "../lib/supabaseClient";
+import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
 
 function brl(v) {
   return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -192,8 +192,15 @@ const ABAS = [
 ];
 
 export default function FormacaoPrecos({ abaInicial, onAba }) {
+  // Volta do CardápioWeb depois de autorizar (login novo, 16/12/2026).
+  // Lido uma vez só, antes de tudo, e o endereço é limpo na hora.
+  const [retornoCW] = useState(() => lerRetornoCardapioWeb());
   const [aba, setAba] = useState(
-    ABAS.some((a) => a.chave === abaInicial) ? abaInicial : "precos");
+    retornoCW ? "tabela" : ABAS.some((a) => a.chave === abaInicial) ? abaInicial : "precos");
+  useEffect(() => {
+    if (retornoCW && onAba) onAba("tabela");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [pratos, setPratos] = useState([]);
   // A lista COMPLETA, inclusive os escondidos. Só a importação usa: para
   // decidir se um item do cardápio já existe aqui, prato desativado conta
@@ -371,7 +378,7 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
           onErro={setErro} onRecado={setRecado} recarregar={carregar} />
       )}
       {aba === "tabela" && (
-        <AbaTabela pratos={pratos} todosOsPratos={todosOsPratos}
+        <AbaTabela pratos={pratos} todosOsPratos={todosOsPratos} retornoCW={retornoCW}
           canais={canais} canaisVersao={canaisVersao}
           onMudarCanal={(chave, valores) => setCanais((atual) => ({ ...atual, [chave]: valores }))}
           onErro={setErro} onRecado={setRecado} recarregar={carregar} />
@@ -1169,7 +1176,7 @@ function FichaEditor({ prato, linhas, insumos, compras, usoPorInsumo, pratos, fi
 // começa fechado: são 241 produtos. A busca abre sozinha as linhas onde
 // achou algo, senão o prato encontrado ficaria escondido.
 // ===========================================================================
-function AbaTabela({ pratos, todosOsPratos, canais, canaisVersao, onMudarCanal, onErro, onRecado, recarregar }) {
+function AbaTabela({ pratos, todosOsPratos, retornoCW, canais, canaisVersao, onMudarCanal, onErro, onRecado, recarregar }) {
   const [edit, setEdit] = useState({});   // id -> texto do preço
   const [busca, setBusca] = useState("");
   const [abertas, setAbertas] = useState(() => new Set());
@@ -1224,6 +1231,8 @@ function AbaTabela({ pratos, todosOsPratos, canais, canaisVersao, onMudarCanal, 
 
   return (
     <div>
+      <ConexaoCardapioWeb retorno={retornoCW} onErro={onErro} onRecado={onRecado} />
+
       <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ position: "relative", flex: 1, minWidth: 170 }}>
           <Search size={15} color="#8A8778" style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)" }} />
@@ -1693,6 +1702,194 @@ function chaveForte(t) {
   return semAcento(t).replace(/[^a-z0-9]/g, "");
 }
 
+// ===========================================================================
+// CONECTAR CARDÁPIOWEB — login novo (OAuth), 16/12/2026
+//
+// O CardápioWeb parou de emitir a chave da integradora: para o painel ler o
+// cardápio, o proprietário da loja autoriza o app "Painel Mr Kong" uma vez,
+// na tela deles. Quem faz a troca e guarda o acesso é a função
+// cardapioweb-oauth; o navegador nunca vê o acesso, só o resumo
+// (cardapioweb_conexao, migração 236).
+//
+// A volta do CardápioWeb cai nesta tela com ?code=...&state=... — antes do
+// # (forma certa) ou depois dele (se eles colarem no fim do endereço). Os
+// dois jeitos são lidos aqui, e o endereço é limpo na hora, pra um F5 não
+// tentar usar o mesmo código de novo.
+// ===========================================================================
+let retornoCardapioWebLido = undefined;   // lido uma vez por carga da página
+function lerRetornoCardapioWeb() {
+  if (retornoCardapioWebLido !== undefined) return retornoCardapioWebLido;
+  retornoCardapioWebLido = null;
+  try {
+    const busca = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || "";
+    const i = hash.indexOf("?");
+    const doHash = new URLSearchParams(i >= 0 ? hash.slice(i + 1) : "");
+    const pega = (k) => busca.get(k) || doHash.get(k);
+    const code = pega("code");
+    const state = pega("state");
+    const erro = pega("error");
+    if (!state || (!code && !erro)) return null;
+    retornoCardapioWebLido = { code, state, erro, descricao: pega("error_description") };
+    window.history.replaceState(null, "", window.location.pathname + "#financeiro/precos/tabela");
+  } catch { /* sem retorno */ }
+  return retornoCardapioWebLido;
+}
+
+function ConexaoCardapioWeb({ retorno, onErro, onRecado }) {
+  const [conexao, setConexao] = useState(null);     // linha de cardapioweb_conexao, ou null
+  const [carregado, setCarregado] = useState(false);
+  const [semTabela, setSemTabela] = useState(false);
+  const [ehAdmin, setEhAdmin] = useState(false);
+  const [ocupado, setOcupado] = useState("");       // "conectar" | "concluir" | "testar" | "desconectar"
+  const [teste, setTeste] = useState(null);
+  const concluiu = React.useRef(false);
+
+  const carregar = useCallback(async () => {
+    const { data, error } = await supabase.rpc("cardapioweb_conexao");
+    if (error) { setSemTabela(true); setCarregado(true); return; }
+    setConexao((data || [])[0] || null);
+    setCarregado(true);
+  }, []);
+
+  useEffect(() => {
+    carregar();
+    (async () => {
+      const { data: u } = await supabase.auth.getUser();
+      if (!u?.user) return;
+      const { data: p } = await supabase.from("perfis").select("is_admin").eq("id", u.user.id).maybeSingle();
+      setEhAdmin(p?.is_admin === true);
+    })();
+  }, [carregar]);
+
+  // Voltou do CardápioWeb: troca o código pelo acesso (uma vez só).
+  useEffect(() => {
+    if (!retorno || concluiu.current) return;
+    concluiu.current = true;
+    if (retorno.erro) {
+      onErro(retorno.erro === "access_denied"
+        ? "O CardápioWeb não autorizou. Só o usuário PROPRIETÁRIO da loja pode autorizar o painel."
+        : `O CardápioWeb devolveu um erro: ${retorno.descricao || retorno.erro}`);
+      return;
+    }
+    (async () => {
+      setOcupado("concluir");
+      const { data, error } = await supabase.functions.invoke("cardapioweb-oauth", {
+        body: { acao: "concluir", code: retorno.code, state: retorno.state },
+      });
+      setOcupado("");
+      if (error) { onErro(await extrairErroFuncao(error)); return; }
+      if (data?.error) { onErro(data.error); return; }
+      onRecado(data?.ambiente === "sandbox"
+        ? "CardápioWeb conectado à LOJA DE TESTES. Use \"Testar leitura do cardápio\" para conferir."
+        : "CardápioWeb conectado. O painel já consegue ler o cardápio.");
+      carregar();
+    })();
+  }, [retorno, onErro, onRecado, carregar]);
+
+  const conectar = async () => {
+    setOcupado("conectar"); onErro("");
+    const { data, error } = await supabase.functions.invoke("cardapioweb-oauth", { body: { acao: "iniciar" } });
+    if (error) { setOcupado(""); onErro(await extrairErroFuncao(error)); return; }
+    if (data?.error || !data?.url) { setOcupado(""); onErro(data?.error || "Não veio o endereço do CardápioWeb."); return; }
+    window.location.href = data.url;   // vai para a tela de autorização deles
+  };
+
+  const testar = async () => {
+    setOcupado("testar"); setTeste(null); onErro("");
+    const { data, error } = await supabase.functions.invoke("cardapioweb-oauth", { body: { acao: "testar" } });
+    setOcupado("");
+    if (error) { onErro(await extrairErroFuncao(error)); return; }
+    if (data?.error) { onErro(data.error); return; }
+    setTeste(data);
+    carregar();
+  };
+
+  const desconectar = async () => {
+    if (!window.confirm("Desconectar o painel do CardápioWeb? Vendas e faturamento continuam chegando; "
+                      + "só a leitura do cardápio para até conectar de novo.")) return;
+    setOcupado("desconectar"); onErro("");
+    const { data, error } = await supabase.functions.invoke("cardapioweb-oauth", { body: { acao: "desconectar" } });
+    setOcupado("");
+    if (error) { onErro(await extrairErroFuncao(error)); return; }
+    if (data?.error) { onErro(data.error); return; }
+    setTeste(null);
+    onRecado("CardápioWeb desconectado.");
+    carregar();
+  };
+
+  if (!carregado) return null;
+  // Sem a migração 236 a faixa some, em vez de mostrar erro.
+  if (semTabela) return null;
+
+  const conectado = conexao?.status === "conectado";
+  const caiu = conexao?.status === "precisa_autorizar";
+  const testes = conexao?.ambiente === "sandbox";
+  const selo = conectado
+    ? { txt: testes ? "conectado · loja de testes" : "conectado", bg: "#E3F4E8", cor: "#1F7A3D" }
+    : caiu
+    ? { txt: "precisa autorizar de novo", bg: "#FFF4D6", cor: "#8A5A00" }
+    : { txt: "não conectado", bg: "#F1EDE4", cor: "#6D6455" };
+  const btnRoxo = { ...btnPri, background: "#6B2FBF" };
+  const dataBR = (iso) => (iso ? new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) : "");
+
+  return (
+    <div style={{ ...card, marginBottom: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ width: 38, height: 38, borderRadius: 10, background: "#6B2FBF", color: "#FFF",
+                      fontWeight: 800, fontSize: 12, display: "grid", placeItems: "center", flex: "none" }}>CW</div>
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            Cardápio do CardápioWeb
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "3px 9px", borderRadius: 999,
+                           fontSize: 11.5, fontWeight: 700, background: selo.bg, color: selo.cor }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: selo.cor }} />{selo.txt}
+            </span>
+          </div>
+          <div style={{ fontSize: 12.5, color: "#6D6455", marginTop: 3 }}>
+            {ocupado === "concluir"
+              ? "Concluindo a conexão com o CardápioWeb…"
+              : conectado
+              ? `${conexao.loja_nome ? `Loja ${conexao.loja_nome} · ` : ""}autorizado em ${dataBR(conexao.autorizado_em)} · o acesso se renova sozinho a cada 2 horas`
+              : caiu
+              ? "O CardápioWeb cancelou o acesso (app desinstalado ou permissões trocadas). Vendas e faturamento continuam chegando normalmente; só o cardápio para de atualizar."
+              : "Conecte uma vez para o painel ler o cardápio e os preços de venda direto de lá. Só leitura: o painel não muda nada no CardápioWeb."}
+          </div>
+        </div>
+
+        {!conectado && ehAdmin && (
+          <button onClick={conectar} disabled={!!ocupado} style={{ ...btnRoxo, opacity: ocupado ? 0.6 : 1 }}>
+            {ocupado === "conectar" ? "Abrindo o CardápioWeb…" : caiu ? "Autorizar de novo" : "Conectar CardápioWeb"}
+          </button>
+        )}
+        {conectado && testes && (
+          <button onClick={testar} disabled={!!ocupado} style={{ ...btnSec, opacity: ocupado ? 0.6 : 1 }}>
+            {ocupado === "testar" ? "Lendo…" : "Testar leitura do cardápio"}
+          </button>
+        )}
+        {(conectado || caiu) && ehAdmin && (
+          <button onClick={desconectar} disabled={!!ocupado} style={{ ...btnSec, color: "#A33", opacity: ocupado ? 0.6 : 1 }}>
+            Desconectar
+          </button>
+        )}
+      </div>
+
+      {!conectado && !ehAdmin && (
+        <div style={{ fontSize: 12, color: "#8A8778", marginTop: 8 }}>Só um administrador pode conectar.</div>
+      )}
+      {teste && (
+        <div style={{ ...caixaAuxiliar, marginTop: 10, display: "block" }}>
+          Leu <b>{teste.itens_na_pagina}</b> {teste.itens_na_pagina === 1 ? "item" : "itens"} da {testes ? "loja de testes" : "loja"}
+          {teste.total_paginas > 1 ? ` (primeira de ${teste.total_paginas} páginas)` : ""}.
+          {teste.exemplos?.length > 0 && (
+            <> Exemplos: {teste.exemplos.map((e) => `${e.nome} (${brl(Number(e.preco) || 0)})`).join(", ")}.</>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ImportarCardapio({ pratos, onPronto }) {
   const [aberto, setAberto] = useState(false);
   const [lendo, setLendo] = useState(false);
@@ -1708,8 +1905,7 @@ function ImportarCardapio({ pratos, onPronto }) {
     });
     setLendo(false);
     if (error) {
-      setErro("Não consegui falar com o CardápioWeb. Se a mensagem falar em PARTNER-KEY, "
-            + "a chave de parceiro ainda não foi registrada nos secrets do Supabase.");
+      setErro(await extrairErroFuncao(error));
       return;
     }
     if (data?.error) { setErro(data.error); return; }
