@@ -64,9 +64,14 @@ function min1(v) {
 const TROCA_KDS = "2026-10-29";           // primeiro dia só com o CardápioWeb
 const ULTIMO_DIA_TABLET = "2026-10-28";
 
-export default function Desempenho({ perfil, permissoes, onVoltar }) {
+// `embutido`: a tela mora dentro de Comercial → Operação, que já tem o
+// cabeçalho e as sub-abas. Aí ela não desenha moldura nem abas próprias, e
+// quem diz qual parte mostrar é `abaExterna` ("analise" | "produtos" | "antes").
+export default function Desempenho({ perfil, permissoes, onVoltar, embutido = false, abaExterna, onIrPara }) {
   const editarProdutos = podeEditar(permissoes, "desempenho.produtos") || perfil?.is_admin;
-  const [aba, setAba] = useState("analise");
+  const [abaInterna, setAbaInterna] = useState("analise");
+  const aba = embutido ? (abaExterna || "analise") : abaInterna;
+  const setAba = (a) => (embutido ? onIrPara && onIrPara(a) : setAbaInterna(a));
   const [setores, setSetores] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -88,20 +93,22 @@ export default function Desempenho({ perfil, permissoes, onVoltar }) {
     return () => { vivo = false; };
   }, []);
 
-  return (
-    <Shell titulo="Desempenho" subtitulo="Tempo de cozinha e gargalo por setor, pelo CardápioWeb" onVoltar={onVoltar}>
+  const conteudo = (
+    <>
       {erro && (
         <div style={avisoErro}><AlertTriangle size={16} /> {erro}</div>
       )}
 
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
-        {ABAS.map((a) => (
-          <button key={a.chave} onClick={() => setAba(a.chave)}
-            style={{ ...chip, ...(aba === a.chave ? chipAtivo : {}) }}>
-            {a.label}
-          </button>
-        ))}
-      </div>
+      {!embutido && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+          {ABAS.map((a) => (
+            <button key={a.chave} onClick={() => setAba(a.chave)}
+              style={{ ...chip, ...(aba === a.chave ? chipAtivo : {}) }}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {carregando ? (
         <div style={vazio}><Loader2 size={16} /> Carregando…</div>
@@ -112,6 +119,13 @@ export default function Desempenho({ perfil, permissoes, onVoltar }) {
       ) : (
         <AntesDaTroca />
       )}
+    </>
+  );
+
+  if (embutido) return <div>{conteudo}</div>;
+  return (
+    <Shell titulo="Desempenho" subtitulo="Tempo de cozinha e gargalo por setor, pelo CardápioWeb" onVoltar={onVoltar}>
+      {conteudo}
     </Shell>
   );
 }
@@ -977,61 +991,136 @@ function ListaPratos({ titulo, itens }) {
 // =====================================================================
 // PRODUTOS — em que estação cada produto é feito
 // =====================================================================
+// ---------------------------------------------------------------------
+// PRODUTOS E SETORES
+//
+// Cada produto liga um ou mais setores (Bar · Chapa · Cozinha · Espetinho).
+// O combo fechado passa por três — lanche na chapa, batata na cozinha,
+// bebida no bar — e com um setor só o tempo dele caía inteiro num lugar.
+//
+// No banco: pratos.setor guarda o primeiro setor (na ordem do cadastro de
+// setores) e pratos.outros_setores os demais (migração 237). Assim tudo que
+// lê só pratos.setor continua funcionando.
+// ---------------------------------------------------------------------
+function ehCombo(nome) { return /\bcombo\b/.test(chaveNome(nome)); }
+function setoresDo(p) {
+  return [p.setor, ...(p.outros_setores || [])].filter(Boolean);
+}
+const COR_SETOR = { bar: "#185FA5", chapa: "#C4432B", cozinha: "#2F8F5B", espetinho: "#8A6A0F" };
+
 function Produtos({ setores, editar }) {
   const [pratos, setPratos] = useState([]);
   const [busca, setBusca] = useState("");
   const [filtro, setFiltro] = useState("sem");
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
+  // false quando a migração 237 ainda não rodou: aí só dá um setor por produto.
+  const [temVarios, setTemVarios] = useState(true);
+  const [salvando, setSalvando] = useState(null);
   const [marcados, setMarcados] = useState(() => new Set());
+  const [marcadosSetores, setMarcadosSetores] = useState(() => new Set());
 
   const carregar = useCallback(async () => {
-    const { data, error } = await supabase
-      .from("pratos").select("id, nome, setor").order("nome");
-    if (error) setErro(error.message);
-    setPratos(data || []);
+    let r = await supabase.from("pratos").select("id, nome, setor, outros_setores").order("nome");
+    if (r.error && /outros_setores/.test(r.error.message || "")) {
+      setTemVarios(false);
+      r = await supabase.from("pratos").select("id, nome, setor").order("nome");
+    }
+    if (r.error) setErro(r.error.message);
+    setPratos((r.data || []).map((p) => ({ ...p, outros_setores: p.outros_setores || [] })));
     setCarregando(false);
   }, []);
 
   useEffect(() => { carregar(); }, [carregar]);
 
-  const semEstacao = pratos.filter((p) => !p.setor).length;
+  const ordem = useMemo(() => setores.map((s) => s.chave), [setores]);
+  // Lista de setores escolhidos → { setor, outros_setores } na ordem do cadastro.
+  const montar = useCallback((lista) => {
+    const ord = [...new Set(lista)].sort((a, b) => {
+      const ia = ordem.indexOf(a), ib = ordem.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    return { setor: ord[0] || null, outros_setores: ord.slice(1) };
+  }, [ordem]);
+
+  const gravar = async (ids, valores) => {
+    setErro("");
+    const campos = temVarios ? valores : { setor: valores.setor };
+    const { error } = await supabase.from("pratos").update(campos).in("id", ids);
+    if (error) { setErro(error.message); return false; }
+    const so = new Set(ids);
+    setPratos((atual) => atual.map((p) => (so.has(p.id) ? { ...p, ...campos } : p)));
+    return true;
+  };
+
+  // Liga ou desliga um setor do produto. Sem a migração 237, troca o único setor.
+  const alternarSetor = async (prato, chave) => {
+    if (!editar) return;
+    const atuais = setoresDo(prato);
+    let lista;
+    if (!temVarios) lista = atuais.includes(chave) ? [] : [chave];
+    else lista = atuais.includes(chave) ? atuais.filter((c) => c !== chave) : [...atuais, chave];
+    setSalvando(prato.id);
+    await gravar([prato.id], montar(lista));
+    setSalvando(null);
+  };
+
+  const semSetor = pratos.filter((p) => setoresDo(p).length === 0).length;
+  const comVarios = pratos.filter((p) => setoresDo(p).length > 1).length;
+  // Combos que ainda não têm os três setores do combo (chapa, cozinha e bar).
+  const setoresDoCombo = ["chapa", "cozinha", "bar"].filter((c) => ordem.includes(c));
+  const combosIncompletos = pratos.filter((p) => ehCombo(p.nome)
+    && !setoresDoCombo.every((c) => setoresDo(p).includes(c)));
+
+  const marcarCombos = async () => {
+    if (!combosIncompletos.length) return;
+    setSalvando("combos");
+    // Junta o que o combo já tinha com chapa + cozinha + bar.
+    for (const p of combosIncompletos) {
+      // eslint-disable-next-line no-await-in-loop
+      const ok = await gravar([p.id], montar([...setoresDo(p), ...setoresDoCombo]));
+      if (!ok) break;
+    }
+    setSalvando(null);
+  };
 
   const lista = useMemo(() => {
     const q = chaveNome(busca);
     return pratos.filter((p) => {
       if (q && !chaveNome(p.nome).includes(q)) return false;
-      if (filtro === "sem" && p.setor) return false;
-      if (filtro.startsWith("setor:") && p.setor !== filtro.slice(6)) return false;
+      const ss = setoresDo(p);
+      if (filtro === "sem" && ss.length) return false;
+      if (filtro === "varios" && ss.length < 2) return false;
+      if (filtro.startsWith("setor:") && !ss.includes(filtro.slice(6))) return false;
       return true;
     });
   }, [pratos, busca, filtro]);
 
-  const definir = async (prato, setor) => {
-    setErro("");
-    const valor = setor || null;
-    const { error } = await supabase.from("pratos").update({ setor: valor }).eq("id", prato.id);
-    if (error) { setErro(error.message); return; }
-    setPratos((atual) => atual.map((p) => (p.id === prato.id ? { ...p, setor: valor } : p)));
+  // Marcados em lote: escolhe os setores e aplica de uma vez.
+  const aplicarMarcados = async () => {
+    if (marcados.size === 0 || marcadosSetores.size === 0) return;
+    setSalvando("lote");
+    const ok = await gravar([...marcados], montar([...marcadosSetores]));
+    setSalvando(null);
+    if (ok) { setMarcados(new Set()); setMarcadosSetores(new Set()); }
   };
-
-  const definirMarcados = async (setor) => {
-    if (marcados.size === 0) return;
-    setErro("");
-    const ids = [...marcados];
-    const { error } = await supabase.from("pratos").update({ setor }).in("id", ids);
-    if (error) { setErro(error.message); return; }
-    setPratos((atual) => atual.map((p) => (marcados.has(p.id) ? { ...p, setor } : p)));
-    setMarcados(new Set());
-  };
-
   const alterna = (id) => {
-    setMarcados((s) => {
-      const novo = new Set(s);
-      if (novo.has(id)) novo.delete(id); else novo.add(id);
-      return novo;
+    setMarcados((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  };
+  const alternaLote = (c) => {
+    setMarcadosSetores((s) => {
+      if (!temVarios) return new Set(s.has(c) ? [] : [c]);
+      const n = new Set(s); if (n.has(c)) n.delete(c); else n.add(c); return n;
     });
   };
+
+  const botaoSetor = (ligado, cor, desabilitado) => ({
+    padding: "5px 10px", borderRadius: 8, fontSize: 12, fontWeight: 700, fontFamily: "inherit",
+    cursor: desabilitado ? "default" : "pointer",
+    border: ligado ? "1px solid transparent" : "1px solid #E8E2D2",
+    background: ligado ? cor : "#FFFFFF", color: ligado ? "#FFFFFF" : "#8A8778",
+    opacity: desabilitado && !ligado ? 0.6 : 1,
+  });
 
   if (carregando) return <div style={vazio}><Loader2 size={16} /> Carregando…</div>;
 
@@ -1039,38 +1128,62 @@ function Produtos({ setores, editar }) {
     <div>
       {erro && <div style={avisoErro}><AlertTriangle size={16} /> {erro}</div>}
 
-      {semEstacao > 0 && (
+      {!temVarios && (
         <div style={avisoAmarelo}>
           <AlertTriangle size={16} />
           <div style={{ fontSize: 13 }}>
-            <b>{semEstacao} produto(s) sem estação.</b> Enquanto estiverem assim, eles
-            não aparecem em tela nenhuma da produção — e o pedido que tiver um deles
-            nunca fica 100% pronto, porque não existe ninguém pra dar o "terminei".
+            Ainda dá para marcar só <b>um setor por produto</b>: falta rodar a migração 237
+            (produto em vários setores) no Supabase.
           </div>
         </div>
       )}
 
-      <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "12px 0" }}>
-        <div style={{ position: "relative", flex: 1 }}>
-          <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "#8A8778" }} />
-          <input value={busca} onChange={(e) => setBusca(e.target.value)}
-            placeholder="Procurar produto…"
-            style={{ ...inputStyle, width: "100%", paddingLeft: 30 }} />
+      {semSetor > 0 && (
+        <div style={avisoAmarelo}>
+          <AlertTriangle size={16} />
+          <div style={{ fontSize: 13 }}>
+            <b>{semSetor} {semSetor === 1 ? "produto sem setor" : "produtos sem setor"}.</b> Enquanto estiverem assim,
+            não entram no tempo de setor nenhum.
+          </div>
         </div>
+      )}
+
+      {temVarios && editar && combosIncompletos.length > 0 && setoresDoCombo.length > 1 && (
+        <div style={{ ...avisoAmarelo, background: "#EEF4FB", borderColor: "#BCD3EC", color: "#1D4E80", alignItems: "center", flexWrap: "wrap" }}>
+          <div style={{ fontSize: 13, flex: 1, minWidth: 220 }}>
+            <b>{combosIncompletos.length} {combosIncompletos.length === 1 ? "combo está" : "combos estão"}</b> sem todos os setores.
+            Combo leva lanche, batata e bebida.
+          </div>
+          <button onClick={marcarCombos} disabled={salvando === "combos"}
+            style={{ background: "#185FA5", color: "#FFFFFF", border: "none", borderRadius: 8, padding: "8px 12px",
+                     fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+            {salvando === "combos" ? "Gravando…" : `Marcar combos: ${setoresDoCombo.map((c) => setores.find((s) => s.chave === c)?.label || c).join(" + ")}`}
+          </button>
+        </div>
+      )}
+
+      <div style={{ position: "relative", margin: "12px 0" }}>
+        <Search size={14} style={{ position: "absolute", left: 10, top: 12, color: "#8A8778" }} />
+        <input value={busca} onChange={(e) => setBusca(e.target.value)}
+          placeholder="Procurar produto…"
+          style={{ ...inputStyle, width: "100%", paddingLeft: 30 }} />
       </div>
 
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-        <button onClick={() => setFiltro("sem")}
-          style={{ ...chip, ...(filtro === "sem" ? chipAtivo : {}) }}>
-          Sem estação ({semEstacao})
+        <button onClick={() => setFiltro("sem")} style={{ ...chip, ...(filtro === "sem" ? chipAtivo : {}) }}>
+          Sem setor ({semSetor})
         </button>
-        <button onClick={() => setFiltro("todos")}
-          style={{ ...chip, ...(filtro === "todos" ? chipAtivo : {}) }}>
+        <button onClick={() => setFiltro("todos")} style={{ ...chip, ...(filtro === "todos" ? chipAtivo : {}) }}>
           Todos ({pratos.length})
         </button>
+        {temVarios && (
+          <button onClick={() => setFiltro("varios")} style={{ ...chip, ...(filtro === "varios" ? chipAtivo : {}) }}>
+            Mais de um setor ({comVarios})
+          </button>
+        )}
         {setores.map((s) => {
           const chave = `setor:${s.chave}`;
-          const n = pratos.filter((p) => p.setor === s.chave).length;
+          const n = pratos.filter((p) => setoresDo(p).includes(s.chave)).length;
           return (
             <button key={s.chave} onClick={() => setFiltro(chave)}
               style={{ ...chip, ...(filtro === chave ? chipAtivo : {}) }}>
@@ -1081,15 +1194,19 @@ function Produtos({ setores, editar }) {
       </div>
 
       {editar && marcados.size > 0 && (
-        <div style={{ ...cardStyle, marginBottom: 12, display: "flex", gap: 6,
-                      flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ fontSize: 12, fontWeight: 700 }}>{marcados.size} marcado(s) →</span>
+        <div style={{ ...cardStyle, marginBottom: 12, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700 }}>{marcados.size} marcado(s) →</span>
           {setores.map((s) => (
-            <button key={s.chave} onClick={() => definirMarcados(s.chave)} style={chip}>
+            <button key={s.chave} onClick={() => alternaLote(s.chave)}
+              style={botaoSetor(marcadosSetores.has(s.chave), COR_SETOR[s.chave] || "#22231F", false)}>
               {s.label}
             </button>
           ))}
-          <button onClick={() => setMarcados(new Set())} style={{ ...chip, marginLeft: "auto" }}>
+          <button onClick={aplicarMarcados} disabled={marcadosSetores.size === 0 || salvando === "lote"}
+            style={{ ...chip, ...chipAtivo, opacity: marcadosSetores.size === 0 ? 0.5 : 1 }}>
+            {salvando === "lote" ? "Gravando…" : "Aplicar"}
+          </button>
+          <button onClick={() => { setMarcados(new Set()); setMarcadosSetores(new Set()); }} style={{ ...chip, marginLeft: "auto" }}>
             <X size={12} /> Limpar
           </button>
         </div>
@@ -1099,32 +1216,41 @@ function Produtos({ setores, editar }) {
         <div style={vazio}>Nenhum produto com esse filtro.</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {lista.map((p) => (
-            <div key={p.id} style={{ ...linha, borderColor: p.setor ? "#E8E2D2" : "#F0D8CE",
-                                     background: p.setor ? "#FFFFFF" : "#FFFBFA" }}>
-              {editar && (
-                <input type="checkbox" checked={marcados.has(p.id)}
-                  onChange={() => alterna(p.id)} style={{ marginRight: 4 }} />
-              )}
-              <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600 }}>{p.nome}</div>
-              <select value={p.setor || ""} disabled={!editar}
-                onChange={(e) => definir(p, e.target.value)}
-                style={{ ...inputStyle, width: 128, padding: "7px 8px", fontSize: 13 }}>
-                <option value="">sem estação</option>
-                {setores.map((s) => (
-                  <option key={s.chave} value={s.chave}>{s.label}</option>
-                ))}
-              </select>
-            </div>
-          ))}
+          {lista.map((p) => {
+            const ss = setoresDo(p);
+            return (
+              <div key={p.id} style={{ ...linha, flexWrap: "wrap", borderColor: ss.length ? "#E8E2D2" : "#F0D8CE",
+                                       background: ss.length ? "#FFFFFF" : "#FFFBFA", opacity: salvando === p.id ? 0.6 : 1 }}>
+                {editar && (
+                  <input type="checkbox" checked={marcados.has(p.id)}
+                    onChange={() => alterna(p.id)} style={{ marginRight: 4 }} />
+                )}
+                <div style={{ flex: 1, minWidth: 180, fontSize: 13.5, fontWeight: 600 }}>
+                  {p.nome}
+                  {ss.length > 1 && (
+                    <div style={{ fontSize: 11.5, color: "#8A8778", fontWeight: 400, marginTop: 2 }}>
+                      {ss.length} setores
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                  {setores.map((s) => (
+                    <button key={s.chave} onClick={() => alternarSetor(p, s.chave)} disabled={!editar || salvando === p.id}
+                      style={botaoSetor(ss.includes(s.chave), COR_SETOR[s.chave] || "#22231F", !editar)}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      <div style={{ fontSize: 11, color: "#8A8778", marginTop: 12, lineHeight: 1.6 }}>
-        Produto que passa por duas estações (o lanche que leva batata junto, por
-        exemplo) deve ficar na estação que <b>produz</b> o item, não na que monta.
-        Se ele é vendido como um item só no cardápio, escolhe a estação que leva
-        mais tempo — é ela que segura o pedido.
+      <div style={{ fontSize: 12, color: "#8A8778", marginTop: 12, lineHeight: 1.6 }}>
+        Toque num setor para ligar ou desligar; grava na hora. Ligue todos os setores por onde o
+        produto passa: o combo fechado é Chapa (lanche) + Cozinha (batata) + Bar (bebida), e assim o
+        pedido com combo conta no tempo dos três, igual ao pedido com os itens separados.
       </div>
     </div>
   );
@@ -1548,7 +1674,7 @@ function Numero({ valor, label, alerta }) {
 // =====================================================================
 // Estilos
 // =====================================================================
-const pagina = { minHeight: "100vh", background: "#F7F1E6", padding: "18px 14px 40px" };
+const pagina = { minHeight: "100vh", background: "#F7F1E6", padding: "18px 14px 40px", fontFamily: "'Inter', system-ui, sans-serif" };
 const cardStyle = {
   background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 12, padding: 14,
 };
