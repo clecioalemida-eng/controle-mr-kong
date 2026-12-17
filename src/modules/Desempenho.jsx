@@ -227,7 +227,12 @@ function estimarPorSetor(pedidos, chaves) {
 
 function analisar(linhas, setores) {
   const nomeSetor = (c) => setores.find((s) => s.chave === c)?.label || c;
-  const validos = linhas.filter((r) => !r.cancelado);
+  // Pedido só com produto "sem preparo" (refrigerante, chopp, água, bala)
+  // não passa por estação nenhuma e nunca tem "pronto": fica fora (243).
+  const soSemPreparo = (r) => (r.itens || []).length > 0 && r.itens.every((i) => i.sem_preparo);
+  const naoCancelados = linhas.filter((r) => !r.cancelado);
+  const foraSemPreparo = naoCancelados.filter(soSemPreparo).length;
+  const validos = naoCancelados.filter((r) => !soSemPreparo(r));
   const semTempo = validos.filter((r) => r.nasceu_fechado && !r.aceito_em).length;
   const fluxo = validos.filter((r) => r.aceito_em);
 
@@ -306,7 +311,7 @@ function analisar(linhas, setores) {
   const lentos = [...medidos].sort((a, b) => b.cozinha - a.cozinha).slice(0, 5)
     .map((r) => ({ ...r, setoresNomes: chaves.filter((c) => r.setores.has(c)).map(nomeSetor) }));
 
-  const semSetor = new Set(validos.flatMap((r) => (r.itens || []).filter((i) => !i.setor).map((i) => i.nome)));
+  const semSetor = new Set(validos.flatMap((r) => (r.itens || []).filter((i) => !i.setor && !i.sem_preparo).map((i) => i.nome)));
 
   // "Pronto" por estação: dos pedidos aceitos que levavam itens da
   // estação, quantos tiveram "pronto" medido. O "pronto" é do pedido
@@ -343,7 +348,7 @@ function analisar(linhas, setores) {
   }));
 
   return {
-    total: validos.length, semTempo, fluxo: fluxo.length, medidos: medidos.length,
+    total: validos.length, semTempo, foraSemPreparo, fluxo: fluxo.length, medidos: medidos.length,
     cobertura: fluxo.length ? medidos.length / fluxo.length : 0,
     etapas, base: est?.base ?? null, porSetor, pior, produtoPesado,
     combinacoes, porHora, lentos, semSetor: [...semSetor].sort(),
@@ -516,6 +521,7 @@ function Analise({ setores, editar, aoMapear }) {
               Só pedido com "pronto" no KDS do CardápioWeb entra no tempo de cozinha.
               {pouco && " Com menos de 70%, o tempo por setor ainda oscila: vale cobrar o \"pronto\" em todo pedido."}
               {a.semTempo > 0 && ` ${a.semTempo} ${a.semTempo === 1 ? "mesa lançada já fechada não tem" : "mesas lançadas já fechadas não têm"} tempo e não ${a.semTempo === 1 ? "conta" : "contam"}.`}
+              {a.foraSemPreparo > 0 && ` ${a.foraSemPreparo} ${a.foraSemPreparo === 1 ? "pedido só de produto sem preparo (refrigerante, chopp, água…) ficou" : "pedidos só de produto sem preparo (refrigerante, chopp, água…) ficaram"} de fora: não passam por estação nenhuma.`}
               {corteNoMeio && ` Antes de ${dataCurta(TROCA_KDS)} a cozinha marcava no tablet do painel, e o "pronto" do CardápioWeb quase não aparece nesses dias — os tempos exatos deles estão em "Antes da troca".`}
             </div>
           </div>
@@ -1314,6 +1320,21 @@ function ListaPratos({ titulo, itens }) {
 // lê só pratos.setor continua funcionando.
 // ---------------------------------------------------------------------
 function ehCombo(nome) { return /\bcombo\b/.test(chaveNome(nome)); }
+
+// "Sem preparo" (migração 243): o que ninguém prepara e por isso nunca tem
+// "pronto" no KDS — refrigerante, chopp, cerveja, água, energético, bala,
+// chocolate. No CardápioWeb esses estão como "não imprimir".
+// A sugestão só pega produto do Bar que ainda não foi marcado, e deixa de
+// fora o que o bar prepara de verdade (suco, açaí, milkshake, creme,
+// sorvete, churros, drinque) e o que vem com batata ("coca + fritas").
+const RE_SEM_PREPARO = /\b(refri|refrigerante|coca|guarana|sprite|fanta|chopp|cerveja|heineken|stella|sol|balde|baldinho|agua|energetico|monster|halls?|mentos|trident|lacta|chocolate|prestigio|diamante negro|twix|5star|choquito|copo)\b/;
+const RE_PREPARADO = /(suco|acai|milk ?shake|creme|cascao|sundae|churros|cozumel|fritas|batata|\bcombo\b)/;
+function pareceSemPreparo(p) {
+  if (p.sem_preparo) return false;
+  if (!setoresDo(p).includes("bar")) return false;
+  const n = chaveNome(p.nome);
+  return RE_SEM_PREPARO.test(n) && !RE_PREPARADO.test(n);
+}
 function setoresDo(p) {
   return [p.setor, ...(p.outros_setores || [])].filter(Boolean);
 }
@@ -1331,14 +1352,21 @@ function Produtos({ setores, editar }) {
   const [marcados, setMarcados] = useState(() => new Set());
   const [marcadosSetores, setMarcadosSetores] = useState(() => new Set());
 
+  // false quando a migração 243 ainda não rodou: aí não tem o botão "Sem preparo".
+  const [temSemPreparo, setTemSemPreparo] = useState(true);
+
   const carregar = useCallback(async () => {
-    let r = await supabase.from("pratos").select("id, nome, setor, outros_setores").order("nome");
+    let r = await supabase.from("pratos").select("id, nome, setor, outros_setores, sem_preparo").order("nome");
+    if (r.error && /sem_preparo/.test(r.error.message || "")) {
+      setTemSemPreparo(false);
+      r = await supabase.from("pratos").select("id, nome, setor, outros_setores").order("nome");
+    }
     if (r.error && /outros_setores/.test(r.error.message || "")) {
       setTemVarios(false);
       r = await supabase.from("pratos").select("id, nome, setor").order("nome");
     }
     if (r.error) setErro(r.error.message);
-    setPratos((r.data || []).map((p) => ({ ...p, outros_setores: p.outros_setores || [] })));
+    setPratos((r.data || []).map((p) => ({ ...p, outros_setores: p.outros_setores || [], sem_preparo: !!p.sem_preparo })));
     setCarregando(false);
   }, []);
 
@@ -1376,7 +1404,33 @@ function Produtos({ setores, editar }) {
     setSalvando(null);
   };
 
-  const semSetor = pratos.filter((p) => setoresDo(p).length === 0).length;
+  // Liga ou desliga "sem preparo" (migração 243). Os setores ficam
+  // guardados: desligando, o produto volta a contar como antes.
+  const gravarSemPreparo = async (ids, valor) => {
+    setErro("");
+    const { error } = await supabase.from("pratos").update({ sem_preparo: valor }).in("id", ids);
+    if (error) { setErro(error.message); return false; }
+    const so = new Set(ids);
+    setPratos((atual) => atual.map((p) => (so.has(p.id) ? { ...p, sem_preparo: valor } : p)));
+    return true;
+  };
+  const alternarSemPreparo = async (prato) => {
+    if (!editar || !temSemPreparo) return;
+    setSalvando(prato.id);
+    await gravarSemPreparo([prato.id], !prato.sem_preparo);
+    setSalvando(null);
+  };
+  const sugeridos = useMemo(() => pratos.filter(pareceSemPreparo), [pratos]);
+  const marcarSugeridos = async () => {
+    if (!sugeridos.length) return;
+    setSalvando("sugeridos");
+    const ok = await gravarSemPreparo(sugeridos.map((p) => p.id), true);
+    setSalvando(null);
+    if (ok) setFiltro("semPreparo");
+  };
+  const qtdSemPreparo = pratos.filter((p) => p.sem_preparo).length;
+
+  const semSetor = pratos.filter((p) => !p.sem_preparo && setoresDo(p).length === 0).length;
   const comVarios = pratos.filter((p) => setoresDo(p).length > 1).length;
   // Combos que ainda não têm os três setores do combo (chapa, cozinha e bar).
   const setoresDoCombo = ["chapa", "cozinha", "bar"].filter((c) => ordem.includes(c));
@@ -1400,7 +1454,9 @@ function Produtos({ setores, editar }) {
     return pratos.filter((p) => {
       if (q && !chaveNome(p.nome).includes(q)) return false;
       const ss = setoresDo(p);
-      if (filtro === "sem" && ss.length) return false;
+      if (filtro === "semPreparo") return p.sem_preparo;
+      if (filtro === "sugestao") return pareceSemPreparo(p);
+      if (filtro === "sem" && (ss.length || p.sem_preparo)) return false;
       if (filtro === "varios" && ss.length < 2) return false;
       if (filtro.startsWith("setor:") && !ss.includes(filtro.slice(6))) return false;
       return true;
@@ -1473,6 +1529,39 @@ function Produtos({ setores, editar }) {
         </div>
       )}
 
+      {!temSemPreparo && (
+        <div style={avisoAmarelo}>
+          <AlertTriangle size={16} />
+          <div style={{ fontSize: 13 }}>
+            Falta rodar a <b>migração 243</b> no Supabase para aparecer o botão <b>Sem preparo</b>
+            (refrigerante, chopp, água… fora do tempo de cozinha).
+          </div>
+        </div>
+      )}
+
+      {temSemPreparo && editar && sugeridos.length > 0 && (
+        <div style={{ ...avisoAmarelo, background: "#EEF4FB", borderColor: "#BCD3EC", color: "#1D4E80", alignItems: "center", flexWrap: "wrap" }}>
+          <div style={{ fontSize: 13, flex: 1, minWidth: 220 }}>
+            <b>{sugeridos.length} {sugeridos.length === 1 ? "produto do Bar parece" : "produtos do Bar parecem"} sem preparo</b>:
+            refrigerante, chopp, cerveja, água, bala, chocolate. Ninguém prepara, então nunca têm "pronto" no KDS.
+            {filtro !== "sugestao" && " Confira a lista antes de marcar."}
+          </div>
+          {filtro !== "sugestao" ? (
+            <button onClick={() => setFiltro("sugestao")}
+              style={{ background: "#185FA5", color: "#FFFFFF", border: "none", borderRadius: 8, padding: "8px 12px",
+                       fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+              Ver a lista
+            </button>
+          ) : (
+            <button onClick={marcarSugeridos} disabled={salvando === "sugeridos"}
+              style={{ background: "#185FA5", color: "#FFFFFF", border: "none", borderRadius: 8, padding: "8px 12px",
+                       fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+              {salvando === "sugeridos" ? "Gravando…" : `Marcar os ${sugeridos.length} como sem preparo`}
+            </button>
+          )}
+        </div>
+      )}
+
       <div style={{ position: "relative", margin: "12px 0" }}>
         <Search size={14} style={{ position: "absolute", left: 10, top: 12, color: "#8A8778" }} />
         <input value={busca} onChange={(e) => setBusca(e.target.value)}
@@ -1502,6 +1591,12 @@ function Produtos({ setores, editar }) {
             </button>
           );
         })}
+        {temSemPreparo && (
+          <button onClick={() => setFiltro("semPreparo")}
+            style={{ ...chip, ...(filtro === "semPreparo" ? chipAtivo : {}) }}>
+            Sem preparo ({qtdSemPreparo})
+          </button>
+        )}
       </div>
 
       {editar && marcados.size > 0 && (
@@ -1529,28 +1624,48 @@ function Produtos({ setores, editar }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {lista.map((p) => {
             const ss = setoresDo(p);
+            const sp = !!p.sem_preparo;
+            const ok = ss.length || sp;
             return (
-              <div key={p.id} style={{ ...linha, flexWrap: "wrap", borderColor: ss.length ? "#E8E2D2" : "#F0D8CE",
-                                       background: ss.length ? "#FFFFFF" : "#FFFBFA", opacity: salvando === p.id ? 0.6 : 1 }}>
+              <div key={p.id} style={{ ...linha, flexWrap: "wrap", borderColor: ok ? "#E8E2D2" : "#F0D8CE",
+                                       background: sp ? "#F4F2EC" : ok ? "#FFFFFF" : "#FFFBFA", opacity: salvando === p.id ? 0.6 : 1 }}>
                 {editar && (
                   <input type="checkbox" checked={marcados.has(p.id)}
                     onChange={() => alterna(p.id)} style={{ marginRight: 4 }} />
                 )}
                 <div style={{ flex: 1, minWidth: 180, fontSize: 13.5, fontWeight: 600 }}>
                   {p.nome}
-                  {ss.length > 1 && (
+                  {sp ? (
+                    <div style={{ fontSize: 11.5, color: "#8A8778", fontWeight: 400, marginTop: 2 }}>
+                      sem preparo · fora do tempo de cozinha
+                    </div>
+                  ) : ehCombo(p.nome) && ss.includes("bar") ? (
+                    <div style={{ fontSize: 11.5, color: "#8A8778", fontWeight: 400, marginTop: 2 }}>
+                      Bar só conta quando a bebida do combo é preparada (suco, açaí, milkshake, creme)
+                    </div>
+                  ) : ss.length > 1 && (
                     <div style={{ fontSize: 11.5, color: "#8A8778", fontWeight: 400, marginTop: 2 }}>
                       {ss.length} setores
                     </div>
                   )}
                 </div>
-                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
                   {setores.map((s) => (
-                    <button key={s.chave} onClick={() => alternarSetor(p, s.chave)} disabled={!editar || salvando === p.id}
-                      style={botaoSetor(ss.includes(s.chave), COR_SETOR[s.chave] || "#22231F", !editar)}>
+                    <button key={s.chave} onClick={() => alternarSetor(p, s.chave)} disabled={!editar || salvando === p.id || sp}
+                      style={{ ...botaoSetor(ss.includes(s.chave), COR_SETOR[s.chave] || "#22231F", !editar || sp),
+                               ...(sp ? { opacity: 0.35 } : {}) }}>
                       {s.label}
                     </button>
                   ))}
+                  {temSemPreparo && (
+                    <>
+                      <span style={{ width: 1, alignSelf: "stretch", background: "#E8E2D2", margin: "0 2px" }} />
+                      <button onClick={() => alternarSemPreparo(p)} disabled={!editar || salvando === p.id}
+                        style={{ ...botaoSetor(sp, "#6B6558", !editar), ...(sp ? {} : { borderStyle: "dashed" }) }}>
+                        Sem preparo
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
