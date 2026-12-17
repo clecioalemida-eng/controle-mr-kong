@@ -11,6 +11,20 @@ function diasAte(dataVencimento) {
   return Math.round((venc - hoje) / (1000 * 60 * 60 * 24));
 }
 function round2(n) { return Math.round((n || 0) * 100) / 100; }
+// Texto sem acento e em minúsculas, para a busca achar "agua" em "Água".
+function semAcento(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+function fmtCompetencia(d) {
+  if (!d) return null;
+  const [a, m] = String(d).slice(0, 7).split("-");
+  return MESES_CURTOS[Number(m) - 1] ? `${MESES_CURTOS[Number(m) - 1]}/${a}` : null;
+}
+// Do que é a conta. Até 17/12/2026 o cartão mostrava só o fornecedor, e
+// folha, água e anúncio — que não têm fornecedor — apareciam todas como
+// "Fornecedor não identificado", sem dar para saber qual era qual.
+function tituloDaConta(conta, catLabel) {
+  return conta.descricao || conta.fornecedor_nome || catLabel[conta.categoria] || "Conta sem descrição";
+}
 
 // Prazos de pagamento: continuam fixos porque não são "modalidade" —
 // são o desdobramento do boleto (7, 14, 21, 28 dias).
@@ -90,6 +104,9 @@ export default function ContasPagar() {
   const [previsao, setPrevisao] = useState([]); // [{ categoria, media, meses }]
   const [editandoFormaId, setEditandoFormaId] = useState(null);
   const [detalhesEdicao, setDetalhesEdicao] = useState({ forma: "", vencimento: "", centroCusto: "" });
+  const [busca, setBusca] = useState("");
+  const [filtroArea, setFiltroArea] = useState("");
+  const [planoNome, setPlanoNome] = useState({}); // "4.1" -> "Salarios"
   const [listas, setListas] = useState({
     forma_pagamento: FORMAS_PADRAO,
     categoria_recorrente: CATEGORIAS_PADRAO,
@@ -97,6 +114,13 @@ export default function ContasPagar() {
   });
 
   useEffect(() => { buscarListas().then(setListas); }, []);
+  // Nome de cada conta do DRE, para a etiqueta "4.1 Salarios". Se a
+  // consulta falhar, a etiqueta mostra só o código.
+  useEffect(() => {
+    supabase.from("plano_contas").select("codigo, nome").then(({ data }) => {
+      setPlanoNome(Object.fromEntries((data || []).map((p) => [p.codigo, p.nome])));
+    });
+  }, []);
 
   const categorias  = listas.categoria_recorrente;
   const catLabel    = useMemo(() => Object.fromEntries(categorias.map((c) => [c.valor, c.rotulo])), [categorias]);
@@ -232,7 +256,17 @@ export default function ContasPagar() {
     carregar();
   };
 
-  const contasVisiveis = contas.filter((c) => mostrarPagas || c.status !== "pago");
+  const termos = semAcento(busca).split(/\s+/).filter(Boolean);
+  const contasVisiveis = contas.filter((c) => {
+    if (!mostrarPagas && c.status === "pago") return false;
+    if (filtroArea && (c.centro_custo || "") !== filtroArea) return false;
+    if (termos.length === 0) return true;
+    const texto = semAcento([
+      c.descricao, c.fornecedor_nome, catLabel[c.categoria], centroLabel[c.centro_custo] || c.centro_custo,
+      c.plano_conta, planoNome[c.plano_conta], fmtCompetencia(c.competencia),
+    ].filter(Boolean).join(" "));
+    return termos.every((t) => texto.includes(t));
+  });
   const semCentroCusto = contas.filter((c) => !c.centro_custo).length;
 
   return (
@@ -292,6 +326,22 @@ export default function ContasPagar() {
         Mostrar contas já pagas
       </label>
 
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+        <input value={busca} onChange={(e) => setBusca(e.target.value)}
+          placeholder="Buscar conta… (nome, fornecedor, folha 11/2026, água…)"
+          style={{ flex: 1, minWidth: 200, border: "1px solid #E8E2D2", borderRadius: 10, padding: "9px 12px", fontSize: 13, background: "#FFFFFF" }} />
+        <select value={filtroArea} onChange={(e) => setFiltroArea(e.target.value)}
+          style={{ border: "1px solid #E8E2D2", borderRadius: 10, padding: "8px", fontSize: 12.5, background: "#FFFFFF" }}>
+          <option value="">Todas as áreas</option>
+          {listas.centro_custo.map((c) => <option key={c.valor} value={c.valor}>{c.rotulo}</option>)}
+        </select>
+      </div>
+      {(busca || filtroArea) && !carregando && (
+        <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 8 }}>
+          {contasVisiveis.length} conta{contasVisiveis.length === 1 ? "" : "s"} · falta pagar {brl(round2(contasVisiveis.filter((c) => c.status !== "pago").reduce((s, c) => s + (c.valor_total - (c.valor_pago || 0)), 0)))}
+        </div>
+      )}
+
       {carregando ? (
         <div style={{ fontSize: 13, color: "#8A8778" }}>Carregando…</div>
       ) : (
@@ -307,7 +357,14 @@ export default function ContasPagar() {
                 border: vencida ? "1px solid #F0999599" : proxima ? "1px solid #FAC775" : "1px solid #E8E2D2",
               }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: "#22231F" }}>{conta.fornecedor_nome || "Fornecedor não identificado"}</div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: "#22231F" }}>{tituloDaConta(conta, catLabel)}</div>
+                    <div style={{ fontSize: 11, color: "#5F5E5A", marginTop: 2 }}>
+                      {conta.fornecedor_nome
+                        ? (tituloDaConta(conta, catLabel) === conta.fornecedor_nome ? "" : `Fornecedor: ${conta.fornecedor_nome}`)
+                        : "sem fornecedor"}
+                    </div>
+                  </div>
                   {conta.status === "pago" ? (
                     <button onClick={() => marcarComoPendente(conta)} style={{ ...pill, background: "#EAF3DE", color: "#27500A", border: "none", cursor: "pointer" }}>Pago ↺</button>
                   ) : vencida ? (
@@ -317,6 +374,16 @@ export default function ContasPagar() {
                   ) : (
                     <span style={{ ...pill, background: "#F6F1E7", color: "#8A8778" }}>{formaLabel[conta.forma_pagamento] || formaLabel[conta.condicao_pagamento] || "—"}</span>
                   )}
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "6px 0" }}>
+                  {conta.plano_conta && (
+                    <span style={etiqueta}>
+                      {centroLabel[conta.centro_custo] && <b style={{ fontWeight: 700 }}>{centroLabel[conta.centro_custo]} · </b>}
+                      {conta.plano_conta}{planoNome[conta.plano_conta] ? ` ${planoNome[conta.plano_conta]}` : ""}
+                    </span>
+                  )}
+                  {fmtCompetencia(conta.competencia) && <span style={etiqueta}>competência {fmtCompetencia(conta.competencia)}</span>}
+                  {conta.parcelas_total > 1 && <span style={etiqueta}>parcela {conta.parcela || "?"}/{conta.parcelas_total}</span>}
                 </div>
                 <div style={{ fontSize: 11, color: "#8A8778", marginBottom: 4 }}>
                   {conta.data_compra && <>Comprado {fmtData(conta.data_compra)} · </>}
@@ -427,4 +494,5 @@ const ghostIconBtn = { border: "none", background: "none", color: "#8A8778", cur
 const btnSecondary = { background: "#F6F1E7", border: "1px solid #E8E2D2", color: "#22231F", borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
 const linkBtn = { background: "none", border: "none", color: "#8A6A0F", fontSize: 13, fontWeight: 600, cursor: "pointer", padding: 0, textAlign: "left" };
 const pill = { fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 999, whiteSpace: "nowrap" };
+const etiqueta = { fontSize: 10.5, padding: "2px 8px", borderRadius: 6, background: "#F6F1E7", color: "#5F5E5A" };
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
