@@ -113,7 +113,7 @@ export default function Desempenho({ perfil, permissoes, onVoltar, embutido = fa
       {carregando ? (
         <div style={vazio}><Loader2 size={16} /> Carregando…</div>
       ) : aba === "analise" ? (
-        <Analise setores={setores} aoMapear={() => setAba("produtos")} />
+        <Analise setores={setores} editar={editarProdutos} aoMapear={() => setAba("produtos")} />
       ) : aba === "produtos" ? (
         <Produtos setores={setores} editar={editarProdutos} />
       ) : (
@@ -177,6 +177,13 @@ function mediana(valores) {
   if (v.length === 0) return null;
   const m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+function primeiroNome(n) {
+  return String(n || "").trim().split(/\s+/)[0] || "?";
+}
+const DIAS_SEMANA = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+function diaDaSemana(iso) {
+  return DIAS_SEMANA[new Date(iso + "T12:00:00Z").getUTCDay()];
 }
 function dataCurta(iso) {
   const [, m, d] = String(iso).split("-");
@@ -301,17 +308,110 @@ function analisar(linhas, setores) {
 
   const semSetor = new Set(validos.flatMap((r) => (r.itens || []).filter((i) => !i.setor).map((i) => i.nome)));
 
+  // "Pronto" por estação: dos pedidos aceitos que levavam itens da
+  // estação, quantos tiveram "pronto" medido. O "pronto" é do pedido
+  // inteiro (o CardápioWeb não marca por área), então um pedido sem
+  // "pronto" conta para todas as estações dele.
+  const idsMedidos = new Set(medidos.map((r) => r.pedido_id));
+  const fluxoComSetor = fluxo.filter((r) => !r.nasceu_fechado)
+    .map((r) => ({ ...r, setores: comSetores(r), temPronto: idsMedidos.has(r.pedido_id) }));
+  const prontoPorEstacao = chavesDoCadastro(setores, fluxoComSetor).map((c) => {
+    const dela = fluxoComSetor.filter((r) => r.setores.has(c));
+    const com = dela.filter((r) => r.temPronto).length;
+    return { chave: c, label: nomeSetor(c), pedidos: dela.length, com, pct: dela.length ? com / dela.length : null };
+  }).filter((x) => x.pedidos > 0);
+
+  // Noite a noite: pedidos, "pronto", e a estação que mais deixou passar.
+  const noites = {};
+  for (const r of fluxoComSetor) (noites[r.dia] ||= []).push(r);
+  const porNoite = Object.entries(noites).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([dia, lista]) => {
+    const com = lista.filter((r) => r.temPronto).length;
+    let pior = null;
+    for (const c of new Set(lista.flatMap((r) => [...r.setores]))) {
+      const dela = lista.filter((r) => r.setores.has(c));
+      const faltou = dela.filter((r) => !r.temPronto).length;
+      if (faltou > 0 && (!pior || faltou > pior.faltou)) pior = { chave: c, label: nomeSetor(c), faltou, de: dela.length };
+    }
+    return { dia, pedidos: lista.length, com, pior };
+  });
+
+  // Tempo típico de cada estação: mediana dos pedidos que passaram SÓ
+  // por ela. É o tempo da estação sem ninguém em paralelo.
+  const sozinha = Object.fromEntries(chaves.map((c) => {
+    const so = comAlgum.filter((r) => r.setores.size === 1 && r.setores.has(c)).map((r) => r.cozinha);
+    return [c, { n: so.length, mediana: mediana(so) }];
+  }));
+
   return {
     total: validos.length, semTempo, fluxo: fluxo.length, medidos: medidos.length,
     cobertura: fluxo.length ? medidos.length / fluxo.length : 0,
     etapas, base: est?.base ?? null, porSetor, pior, produtoPesado,
     combinacoes, porHora, lentos, semSetor: [...semSetor].sort(),
+    prontoPorEstacao, porNoite, sozinha,
   };
 }
 
-function Analise({ setores, aoMapear }) {
+// Estações na ordem do cadastro; as que só aparecem nos itens vão no fim.
+function chavesDoCadastro(setores, pedidos) {
+  const presentes = new Set(pedidos.flatMap((r) => [...r.setores]));
+  return [...setores.map((s) => s.chave).filter((c) => presentes.has(c)),
+          ...[...presentes].filter((c) => !setores.some((s) => s.chave === c))];
+}
+
+// ---------------------------------------------------------------------
+// ENTREGA — do "pronto" à porta do cliente (migração 238)
+//
+//   pronto → saiu      o lanche pronto esperando o entregador
+//   saiu   → entregue  na rua; "entregue" é quando o pedido é concluído
+//
+// "Na rua" só vale para entregador da casa: Keeta e iFood concluem quando
+// o entregador deles conclui. Acima de 45 min costuma ser pedido
+// concluído na volta, não na porta do cliente.
+// ---------------------------------------------------------------------
+const NA_RUA_SUSPEITO = 45;
+const NOME_PLATAFORMA = { keeta: "Keeta", ifood: "iFood", food99: "99Food", rappi: "Rappi" };
+
+function analisarEntrega(linhas, entregas) {
+  const porId = Object.fromEntries(linhas.filter((r) => !r.cancelado).map((r) => [r.pedido_id, r]));
+  const grupos = {};
+  for (const e of entregas) {
+    const r = porId[e.pedido_id];
+    if (!r) continue;
+    const casa = e.entregue_por === "merchant" || !e.entregue_por;
+    const chave = casa ? `casa:${e.driver_id || "sem"}` : `app:${e.entregue_por}`;
+    const g = (grupos[chave] ||= {
+      chave, casa, driver_id: casa ? e.driver_id || null : null,
+      label: casa
+        ? (e.driver_id ? (e.entregador || `nº ${e.driver_id}`) : "Sem entregador escolhido")
+        : `${NOME_PLATAFORMA[e.entregue_por] || e.entregue_por} (entregador deles)`,
+      temNome: !!e.entregador, esperando: [], naRua: [], n: 0,
+    });
+    g.n += 1;
+    const esp = minutos(r.pronto_em, r.saiu_em);
+    if (esp !== null && esp >= 0 && esp <= 120) g.esperando.push(esp);
+    const rua = minutos(r.saiu_em, r.fechado_em);
+    if (casa && rua !== null && rua > 0 && rua <= 240) g.naRua.push(rua);
+  }
+  const lista = Object.values(grupos).map((g) => ({
+    ...g, esperandoMed: mediana(g.esperando), naRuaMed: g.casa ? mediana(g.naRua) : null,
+  })).sort((a, b) => (a.casa === b.casa ? b.n - a.n : a.casa ? -1 : 1));
+  const casa = lista.filter((g) => g.casa);
+  return {
+    lista,
+    esperando: mediana(lista.flatMap((g) => g.esperando)),
+    naRua: mediana(casa.flatMap((g) => g.naRua)),
+  };
+}
+
+function Analise({ setores, editar, aoMapear }) {
   const [periodo, setPeriodo] = useState("7");
   const [linhas, setLinhas] = useState([]);
+  const [entregas, setEntregas] = useState([]);
+  const [escalados, setEscalados] = useState([]);
+  const [pessoas, setPessoas] = useState([]);
+  const [falta238, setFalta238] = useState(false);
+  const [recarga, setRecarga] = useState(0);
+  const [verExplicacao, setVerExplicacao] = useState(true);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
   const { inicio, fim } = intervaloDoPeriodo(periodo);
@@ -321,8 +421,17 @@ function Analise({ setores, aoMapear }) {
     setCarregando(true);
     setErro("");
     (async () => {
-      const { data, error } = await supabase.rpc("desempenho_cardapioweb", { p_inicio: inicio, p_fim: fim });
+      const [{ data, error }, ent, esc, pes] = await Promise.all([
+        supabase.rpc("desempenho_cardapioweb", { p_inicio: inicio, p_fim: fim }),
+        supabase.rpc("desempenho_entregas", { p_inicio: inicio, p_fim: fim }),
+        supabase.rpc("desempenho_escalados", { p_inicio: inicio, p_fim: fim }),
+        supabase.from("pessoas").select("id, nome").eq("ativo", true).order("nome"),
+      ]);
       if (!vivo) return;
+      setFalta238(!!(ent.error || esc.error));
+      setEntregas(ent.data || []);
+      setEscalados(esc.data || []);
+      setPessoas(pes.data || []);
       if (error) {
         setErro(/desempenho_cardapioweb/.test(error.message || "")
           ? "Falta rodar a migração 175 no Supabase."
@@ -332,15 +441,37 @@ function Analise({ setores, aoMapear }) {
       setCarregando(false);
     })();
     return () => { vivo = false; };
-  }, [inicio, fim]);
+  }, [inicio, fim, recarga]);
 
   const a = useMemo(() => analisar(linhas, setores), [linhas, setores]);
+  const ent = useMemo(() => analisarEntrega(linhas, entregas), [linhas, entregas]);
+
+  // Quem estava em cada estação: {estacao: {nome: noites}} e {dia: {estacao: [nomes]}}
+  const { noitesPorPessoa, escalaDaNoite, diasComEscala } = useMemo(() => {
+    const noitesPorPessoa = {}, escalaDaNoite = {};
+    for (const e of escalados) {
+      if (!e.estacao) continue;
+      const nome = primeiroNome(e.nome);
+      const m = (noitesPorPessoa[e.estacao] ||= {});
+      m[nome] = (m[nome] || 0) + 1;
+      ((escalaDaNoite[e.dia] ||= {})[e.estacao] ||= []).push(nome);
+    }
+    return { noitesPorPessoa, escalaDaNoite, diasComEscala: new Set(escalados.map((e) => e.dia)) };
+  }, [escalados]);
+
+  async function nomearEntregador(driverId, pessoaId) {
+    const p = pessoas.find((x) => x.id === pessoaId);
+    const { error } = await supabase.from("entregadores_cardapioweb").upsert({
+      driver_id: driverId, pessoa_id: pessoaId || null, nome: p?.nome || null,
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error) { setErro(error.message); return; }
+    setRecarga((n) => n + 1);
+  }
   const pouco = a.cobertura < COBERTURA_MINIMA || a.medidos < PEDIDOS_MINIMOS;
   const pct = Math.round(a.cobertura * 100);
   const corteNoMeio = inicio < TROCA_KDS;
 
-  const positivos = a.porSetor.reduce((s, x) => s + Math.max(0, x.soma || 0), 0);
-  const escala = Math.max(1, (a.base || 0) + positivos);
   const tetoHora = Math.max(1, ...a.porHora.map((h) => h.mediana || 0));
   const piorHora = a.porHora.reduce((m, h) => ((h.mediana || 0) > (m?.mediana || 0) ? h : m), null);
 
@@ -389,39 +520,182 @@ function Analise({ setores, aoMapear }) {
             </div>
           </div>
 
-          <div style={{ ...cardStyle, marginBottom: 12 }}>
-            <div style={rotulo}>O caminho do pedido · mediana</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
-              <Etapa label="Para aceitar" valor={a.etapas.aceitar} />
-              <Etapa label="Cozinha" valor={a.etapas.cozinha} nota="aceito → pronto" />
-              <Etapa label="Pronto esperando" valor={a.etapas.esperando} nota="pronto → saiu" />
-              <Etapa label="Até fechar" valor={a.etapas.fechar} />
+          {falta238 && (
+            <div style={{ ...avisoAmarelo, marginBottom: 12 }}>
+              <AlertTriangle size={16} />
+              <div>Falta rodar a migração 238 no Supabase: sem ela não aparecem a entrega por entregador nem quem estava em cada estação.</div>
             </div>
+          )}
+
+          {/* 1. Como ler: as quatro etapas, com o número de cada uma */}
+          <div style={{ ...cardStyle, marginBottom: 12, background: "#FBF8F0" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={rotulo}>O caminho do pedido · mediana</div>
+              <button onClick={() => setVerExplicacao((v) => !v)}
+                style={{ border: "none", background: "none", color: "#6B6558", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>
+                {verExplicacao ? "esconder explicação" : "como ler esta tela"}
+              </button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+              <Etapa label="1 · Chegou → aceito" valor={a.etapas.aceitar} nota="quem aceita: o caixa" />
+              <Etapa label="2 · Aceito → pronto" valor={a.etapas.cozinha} nota="preparo nas estações" />
+              <Etapa label="3 · Pronto → saiu" valor={ent.esperando ?? a.etapas.esperando} nota="esperando o entregador" />
+              <Etapa label="4 · Saiu → entregue" valor={ent.naRua} nota="na rua · entregador da casa" />
+            </div>
+            {verExplicacao && (
+              <div style={{ fontSize: 13, color: "#3D3B34", lineHeight: 1.65, marginTop: 12 }}>
+                Cada etapa é um toque no CardápioWeb, e o painel mede o tempo entre um toque e outro:
+                <ol style={{ margin: "6px 0 0", paddingLeft: 20 }}>
+                  <li><b>Preparo</b> começa quando o pedido é aceito e termina quando alguém toca em <b>"pronto"</b> no KDS.
+                    Se ninguém toca, o pedido fica de fora da conta. Por isso o quadro de "pronto" logo abaixo é o primeiro a olhar.</li>
+                  <li>Quando o lanche vai para <b>duas estações ao mesmo tempo</b> (hambúrguer na chapa, batata na cozinha), as duas
+                    trabalham juntas. O pedido fica pronto quando <b>a mais lenta</b> termina, e não pela soma das duas.
+                    O quadro "Tempo de cada estação" separa quanto cada uma pesa.</li>
+                  <li><b>Saiu</b> é quando o pedido é despachado com um entregador. <b>Entregue</b> é quando o pedido é concluído.
+                    Para o tempo de entrega ficar certo, o pedido precisa ser concluído na hora da entrega, e não na volta do entregador.</li>
+                </ol>
+              </div>
+            )}
           </div>
 
-          <div style={{ ...cardStyle, marginBottom: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <div style={rotulo}>Tempo por setor · estimado</div>
-              <div style={{ fontSize: 11, color: "#8A8778" }}>pedidos medidos</div>
+          {/* 2. Quem não está marcando "pronto" */}
+          {a.prontoPorEstacao.length > 0 && (
+            <div style={{ ...cardStyle, marginBottom: 12 }}>
+              <div style={rotulo}>Quem não está marcando "pronto"</div>
+              <table style={tabela}>
+                <thead>
+                  <tr>
+                    <th style={th}>Estação</th>
+                    <th style={{ ...th, textAlign: "right" }}>Pedidos com itens dela</th>
+                    <th style={{ ...th, textAlign: "right" }}>Com "pronto"</th>
+                    <th style={th}></th>
+                    <th style={th}>Na estação nessas noites</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...a.prontoPorEstacao].sort((x, y) => x.pct - y.pct).map((e) => {
+                    const pctE = Math.round((e.pct || 0) * 100);
+                    const cor = e.pct >= 0.9 ? "#2F8F5B" : e.pct >= 0.5 ? "#B7791F" : "#C4432B";
+                    const gente = Object.entries(noitesPorPessoa[e.chave] || {}).sort((x, y) => y[1] - x[1]);
+                    return (
+                      <tr key={e.chave}>
+                        <td style={{ ...td, fontWeight: 700 }}>{e.label}</td>
+                        <td style={{ ...td, textAlign: "right" }}>{e.pedidos}</td>
+                        <td style={{ ...td, textAlign: "right", color: cor, fontWeight: 700 }}>{e.com} · {pctE}%</td>
+                        <td style={td}>
+                          <div style={{ width: 110, height: 8, borderRadius: 4, background: "#EFE9DA", overflow: "hidden" }}>
+                            <div style={{ width: `${pctE}%`, height: 8, background: cor }} />
+                          </div>
+                        </td>
+                        <td style={{ ...td, fontSize: 12.5 }}>
+                          {gente.length
+                            ? gente.map(([n, q]) => `${n} (${q} ${q === 1 ? "noite" : "noites"})`).join(", ")
+                            : <span style={{ color: "#8A8778" }}>ninguém nesta estação na Escala do dia</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {a.porNoite.length > 1 && (
+                <>
+                  <div style={{ ...rotulo, marginTop: 18 }}>Noite a noite</div>
+                  <table style={tabela}>
+                    <thead>
+                      <tr>
+                        <th style={th}>Noite</th>
+                        <th style={{ ...th, textAlign: "right" }}>Pedidos</th>
+                        <th style={{ ...th, textAlign: "right" }}>Com "pronto"</th>
+                        <th style={th}>Estação que mais deixou passar</th>
+                        <th style={th}>Quem estava nela</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {a.porNoite.map((n) => {
+                        const pctN = n.pedidos ? n.com / n.pedidos : 0;
+                        const nomes = n.pior ? (escalaDaNoite[n.dia]?.[n.pior.chave] || []) : [];
+                        return (
+                          <tr key={n.dia}>
+                            <td style={td}>{diaDaSemana(n.dia)} {dataCurta(n.dia)}</td>
+                            <td style={{ ...td, textAlign: "right" }}>{n.pedidos}</td>
+                            <td style={{ ...td, textAlign: "right", fontWeight: 700,
+                                         color: pctN >= 0.9 ? "#2F8F5B" : pctN >= 0.5 ? "#B7791F" : "#C4432B" }}>
+                              {n.com} · {Math.round(pctN * 100)}%
+                            </td>
+                            <td style={td}>{n.pior ? `${n.pior.label} · ${n.pior.de - n.pior.faltou} de ${n.pior.de}` : "—"}</td>
+                            <td style={{ ...td, fontSize: 12.5 }}>
+                              {!n.pior ? "—"
+                                : nomes.length ? nomes.join(", ")
+                                : <span style={{ color: "#8A8778" }}>{diasComEscala.has(n.dia) ? "ninguém nesta estação na escala" : "escala não lançada"}</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </>
+              )}
+              <div style={{ background: "#FFF6DC", border: "1px solid #F0D98A", borderRadius: 10, padding: "10px 14px",
+                            fontSize: 12.5, lineHeight: 1.6, marginTop: 12, color: "#5E5218" }}>
+                O CardápioWeb <b>não diz quem tocou</b> em "pronto", e o "pronto" vale para o pedido inteiro, não para cada item.
+                Por isso a tela cruza o pedido com a <b>Escala do dia</b>: um pedido sem "pronto" conta para cada estação
+                que tinha itens nele, e aparece quem estava nessa estação naquela noite.
+              </div>
             </div>
+          )}
+
+          <div style={{ ...cardStyle, marginBottom: 12 }}>
+            <div style={rotulo}>Tempo de cada estação · estimado</div>
             {a.base === null ? (
               <div style={{ fontSize: 13, color: "#8A8778" }}>
-                Ainda não há pedidos com "pronto" e setor suficientes para separar o tempo de cada setor.
+                Ainda não há pedidos com "pronto" e setor suficientes para separar o tempo de cada estação.
               </div>
             ) : (
               <>
-                <LinhaSetor nome="Base" valor={a.base} largura={a.base / escala} cor="#C9BFA6"
-                  direita={`${min1(a.base)} min · todo pedido`} />
-                {a.porSetor.map((s) => {
-                  const ehPior = a.pior?.chave === s.chave;
-                  return (
-                    <LinhaSetor key={s.chave} nome={s.label} forte={ehPior}
-                      largura={Math.max(0, s.soma || 0) / escala} cor={ehPior ? "#D85A30" : "#888780"}
-                      direita={s.n < PEDIDOS_POR_SETOR
-                        ? `pouco dado · ${s.n}`
-                        : `${(s.soma || 0) >= 0 ? "+" : "−"}${min1(Math.abs(s.soma || 0))} min · ${s.n}`} />
-                  );
-                })}
+                <table style={tabela}>
+                  <thead>
+                    <tr>
+                      <th style={th}>Estação</th>
+                      <th style={{ ...th, textAlign: "right" }}>Tempo sozinha</th>
+                      <th style={{ ...th, textAlign: "right" }}>Quanto atrasa o pedido</th>
+                      <th style={{ ...th, textAlign: "right" }}>Pedidos medidos</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {a.porSetor.map((s) => {
+                      const ehPior = a.pior?.chave === s.chave;
+                      const so = a.sozinha[s.chave] || { n: 0, mediana: null };
+                      const pouca = s.n < PEDIDOS_POR_SETOR;
+                      return (
+                        <tr key={s.chave}>
+                          <td style={{ ...td, fontWeight: ehPior ? 800 : 600 }}>{s.label}</td>
+                          <td style={{ ...td, textAlign: "right" }}>
+                            {so.n >= 3 ? <b>{min1(so.mediana)} min</b> : <span style={{ color: "#8A8778" }}>—</span>}
+                            <div style={{ fontSize: 11, color: "#8A8778" }}>{so.n} {so.n === 1 ? "pedido só dela" : "pedidos só dela"}</div>
+                          </td>
+                          <td style={{ ...td, textAlign: "right", fontWeight: 700,
+                                       color: pouca ? "#8A8778" : ehPior ? "#C4432B" : (s.soma || 0) > 0.5 ? "#B7791F" : "#2F8F5B" }}>
+                            {pouca ? "pouco dado"
+                              : (s.soma || 0) <= 0.3 ? "não atrasa"
+                              : `+${min1(s.soma)} min`}
+                          </td>
+                          <td style={{ ...td, textAlign: "right", color: "#8A8778" }}>{s.n}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <div style={{ background: "#EAF2FB", border: "1px solid #BFD6EE", borderRadius: 10, padding: "10px 14px",
+                              fontSize: 12.5, lineHeight: 1.6, marginTop: 10, color: "#1F3F60" }}>
+                  <b>Tempo sozinha:</b> quanto leva um pedido que passou <u>só</u> por essa estação, do aceite ao "pronto".<br />
+                  <b>Quanto atrasa o pedido:</b> compara pedidos parecidos com e sem a estação. Quando o pedido vai para chapa e
+                  cozinha ao mesmo tempo, ele fica pronto quando a mais lenta termina. Então "chapa +2 min" quer dizer que,
+                  quando a chapa entra, o pedido sai em média 2 min mais tarde. Todo pedido já leva uns {min1(a.base)} min de
+                  base (aceitar, montar, embalar).<br />
+                  Cronômetro exato por estação só seria possível se o CardápioWeb avisasse quando cada área termina a sua parte,
+                  e hoje ele não avisa. Com mais pedidos marcados, a estimativa fica mais firme.
+                </div>
                 {a.pior && !pouco && (
                   <div style={{ background: "#FDECEA", color: "#A32D2D", borderRadius: 9, padding: "10px 12px",
                                 fontSize: 13, marginTop: 10, lineHeight: 1.55 }}>
@@ -430,14 +704,63 @@ function Analise({ setores, aoMapear }) {
                     {a.produtoPesado && ` O item que mais pesa lá é ${a.produtoPesado.nome} (+${min1(a.produtoPesado.dif)} min em ${a.produtoPesado.n} pedidos).`}
                   </div>
                 )}
-                <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: 8, lineHeight: 1.55 }}>
-                  Estimado comparando pedidos com e sem cada setor: o CardápioWeb não manda a hora em que cada
-                  setor terminou. Não é cronômetro por estação, mas aponta o mesmo gargalo, e fica mais firme
-                  com mais pedidos marcados.
-                </div>
               </>
             )}
           </div>
+
+          {/* 4. Entrega, por entregador */}
+          {ent.lista.length > 0 && (
+            <div style={{ ...cardStyle, marginBottom: 12 }}>
+              <div style={rotulo}>Entrega · por entregador</div>
+              <table style={tabela}>
+                <thead>
+                  <tr>
+                    <th style={th}>Entregador</th>
+                    <th style={{ ...th, textAlign: "right" }}>Entregas</th>
+                    <th style={{ ...th, textAlign: "right" }}>Pronto esperando</th>
+                    <th style={{ ...th, textAlign: "right" }}>Na rua</th>
+                    <th style={th}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ent.lista.map((g) => {
+                    const suspeito = g.naRuaMed !== null && g.naRuaMed > NA_RUA_SUSPEITO;
+                    return (
+                      <tr key={g.chave}>
+                        <td style={td}>
+                          {g.casa && g.driver_id && editar ? (
+                            <select value={pessoas.find((p) => p.nome === g.label)?.id || ""}
+                              onChange={(e) => nomearEntregador(g.driver_id, e.target.value)}
+                              style={{ border: "1px solid #E7E1D2", borderRadius: 8, padding: "4px 8px", fontSize: 12.5,
+                                       background: "#FFFFFF", fontFamily: "inherit", maxWidth: 230 }}>
+                              <option value="">{g.temNome ? g.label : `nº ${g.driver_id} → escolher a pessoa`}</option>
+                              {pessoas.map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}
+                            </select>
+                          ) : g.casa && !g.driver_id ? (
+                            <i style={{ color: "#6B6558" }}>{g.label}</i>
+                          ) : g.label}
+                        </td>
+                        <td style={{ ...td, textAlign: "right" }}>{g.n}</td>
+                        <td style={{ ...td, textAlign: "right" }}>{g.esperandoMed === null ? "—" : `${min1(g.esperandoMed)} min`}</td>
+                        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: suspeito ? "#C4432B" : "#22231F" }}>
+                          {g.casa ? (g.naRuaMed === null ? "—" : `${min1(g.naRuaMed)} min`) : <span style={{ color: "#8A8778", fontWeight: 400 }}>com eles</span>}
+                        </td>
+                        <td style={td}>{suspeito && <span style={pilula}>conclui na volta?</span>}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <div style={{ background: "#FFF6DC", border: "1px solid #F0D98A", borderRadius: 10, padding: "10px 14px",
+                            fontSize: 12.5, lineHeight: 1.6, marginTop: 12, color: "#5E5218" }}>
+                <b>Pronto esperando</b> vai do "pronto" no KDS até o pedido sair com o entregador. <b>Na rua</b> vai da saída até
+                o pedido ser concluído, e só conta para entregador da casa.<br />
+                O CardápioWeb manda o <b>número</b> do entregador, não o nome. Escolha a pessoa uma vez em cada linha e o painel
+                guarda. "Na rua" acima de {NA_RUA_SUSPEITO} min costuma ser pedido concluído na volta, e não na porta do cliente.
+                Para medir certo, o pedido precisa ser concluído ao entregar.
+              </div>
+            </div>
+          )}
 
           {a.combinacoes.length > 0 && (
             <div style={{ ...cardStyle, marginBottom: 12 }}>
@@ -537,18 +860,6 @@ function Etapa({ label, valor, nota }) {
         {valor === null ? "—" : `${min1(valor)} min`}
       </div>
       {nota && <div style={{ fontSize: 11, color: "#8A8778" }}>{nota}</div>}
-    </div>
-  );
-}
-
-function LinhaSetor({ nome, largura, cor, direita, forte: destaque }) {
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "90px minmax(0, 1fr) 140px", gap: 10,
-                  alignItems: "center", fontSize: 13, margin: "7px 0" }}>
-      <span style={{ fontWeight: destaque ? 800 : 400 }}>{nome}</span>
-      <div><div style={{ width: `${Math.min(100, largura * 100)}%`, height: 14, borderRadius: 3, background: cor }} /></div>
-      <span style={{ fontSize: 12, color: destaque ? "#C4432B" : "#6B6558", fontWeight: destaque ? 700 : 400,
-                     textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{direita}</span>
     </div>
   );
 }
