@@ -23,7 +23,8 @@
 //     valer a pena deixar de marcar.
 //   * tempo de entrega: delivery, do pedido criado ao fechado.
 //   * cancelamentos e faturamento: o cache de pedidos.
-//   * checklists: registros_checklist, separados por setor.
+//   * checklists: registros_checklist, separados por setor. Conta o que
+//     foi feito, em qualquer horário da noite (Clécio, 17/12/2026).
 //   * Google, CMV real × ficha, recibos e advertências: gerente_premio_mes,
 //     que só o administrador lança.
 //
@@ -230,7 +231,7 @@ function calcular(d) {
     let esperado = 0, pontos = 0;
     linhas.forEach((l) => {
       esperado += Number(l.esperado) || 0;
-      pontos += (Number(l.no_horario) || 0) + 0.5 * (Number(l.fora) || 0);
+      pontos += (Number(l.no_horario) || 0) + (Number(l.fora) || 0);
     });
     const semRecibo = recibos ? Math.min(noitesApuradas, Number(cfg.noites_sem_recibo) || 0) : 0;
     if (recibos) { esperado += noitesApuradas; pontos += noitesApuradas - semRecibo; }
@@ -245,7 +246,7 @@ function calcular(d) {
       rotulo: recibos ? "Checklist da frente e recibos" : "Checklist da cozinha e estoque", valor: v,
       valorTxt: v == null ? "—" : `${num(v)}%`,
       detalhe: esperado > 0
-        ? `${nomes}${recibos ? " + recibo assinado" : ""} · abertura e fechamento · ${num(pontos, 1)} de ${esperado} (fora do horário vale meio)`
+        ? `${nomes}${recibos ? " + recibo assinado" : ""} · abertura e fechamento · ${num(pontos, 0)} de ${esperado} feitos`
         : "nenhuma noite apurada",
       obs: [
         piores.length > 0 ? `Quem mais falta: ${piores.map((p) => `${p.label} (${p.etapa}, ${p.faltou}×)`).join(", ")}.` : null,
@@ -778,7 +779,7 @@ const COMO_MEDE = {
   tempo: `Média do pedido aceito até o "pronto" no KDS. Pedido sem "pronto" entra como ${TEMPO_SEM_PRONTO} min.`,
   entrega: "Delivery, do pedido criado até ser fechado no CardápioWeb.",
   cmv: "CMV real (estoque inicial + compras − contagem final) menos o CMV pela ficha técnica, em pontos do faturamento. A contagem é feita ou conferida por outra pessoa.",
-  checklist: "Abertura e fechamento dos setores dela, nas noites em que a casa abriu. Fora do horário vale meio. Na subgerente, o recibo assinado conta como mais um item por noite.",
+  checklist: "Abertura e fechamento dos setores dela, nas noites em que a casa abriu. Vale ter feito, em qualquer horário da noite. Na subgerente, o recibo assinado conta como mais um item por noite.",
   cancelamento: "Venda perdida dividida pelo faturamento do mês.",
   google: `Nota das avaliações novas do mês. Cada reclamação sem resposta tira ${PENALIDADE_GOOGLE} pontos do KPI.`,
   faturamento: "Faturamento do mês (projetado enquanto o mês não acaba).",
