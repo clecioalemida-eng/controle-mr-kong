@@ -65,6 +65,14 @@
   .op.nv { color: #8A6A0F; font-weight: 700; }
   .ddh { font-size: 11px; color: #8A8778; padding: 6px 12px; background: #F6F1E7; font-weight: 700; }
   .lidoNota { font-size: 11.5px; color: #8A8778; margin-top: 4px; }
+  /* "Quantas caixas vieram?" (17/12/2026) */
+  .caixa { margin-top: 9px; background: #FFF8E6; border: 1px solid #F0D58C; border-radius: 10px; padding: 11px 12px; }
+  .caixa .perg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; font-weight: 700; }
+  .contador { display: inline-flex; align-items: center; border: 2px solid #22231F; border-radius: 10px; overflow: hidden; background: #fff; }
+  .contador button { border: none; background: #F0EBE0; font-size: 20px; width: 40px; height: 40px; cursor: pointer; color: #22231F; }
+  .contador input { width: 56px; border: none; border-radius: 0; text-align: center; font-size: 18px; font-weight: 800; padding: 6px 2px; }
+  .caixa .res { font-size: 14px; margin-top: 8px; }
+  .caixa .res b { font-size: 15.5px; }
 </style>
 </head>
 <body>
@@ -140,6 +148,69 @@
     }
     return null;
   }
+  // ---------- "Quantas caixas vieram?" (17/12/2026) ----------
+  // Insumo com embalagem cadastrada (batata: 1 cx = 12,5 kg): em vez de
+  // três avisos, uma pergunta só. O total da nota fica fixo; o número de
+  // caixas decide os kg e o preço por kg. O número já vem chutado pelo
+  // total ÷ (tamanho da caixa × preço da última compra).
+  const PLURAL = { cx: "caixas", fardo: "fardos", pct: "pacotes", saco: "sacos", galao: "galões", balde: "baldes",
+                   pote: "potes", bandeja: "bandejas", duzia: "dúzias" };
+  const plural = (nome) => PLURAL[norm(nome).replace(/[^a-z0-9]/g, "")] || nome;
+  const quantas = (nome) => (/(as)$/.test(plural(nome)) ? "Quantas" : "Quantos") + " " + plural(nome);
+  function aplicarCaixas(it) {
+    const c = it.cx; if (!c) return;
+    c.n = Math.max(1, Math.round(Number(c.n) || 1));
+    it.quantidade = r4(c.n * c.e.quantidade);
+    it.preco_unitario = it.quantidade ? r4(c.total / it.quantidade) : 0;
+    it.unidade = c.unidade;
+  }
+  // liga a pergunta se o item ainda não está na unidade do insumo
+  function prepararCaixa(it) {
+    it.cx = null;
+    if (it.convertido || it.modo !== "estoque") return;
+    const ins = it.insumo_id ? insumoPorId(it.insumo_id) : null;
+    const embs = ins && Array.isArray(ins.embalagens) ? ins.embalagens.filter((e) => Number(e.quantidade) > 0) : [];
+    if (!embs.length) return;
+    const ref = Number(ins.preco_ref) || 0, p = Number(it.preco_unitario) || 0;
+    const prov = embalagemProvavel(embs, it.nome_lido, p, ref);
+    const jaNaUnidade = it.unidade === ins.unidade && !(ref > 0 && p > ref * 2.5);
+    if (!prov && jaNaUnidade) return; // já veio em kg a preço de kg
+    const e = prov ? prov.e : embs[0];
+    const total = r2(it.quantidade * it.preco_unitario);
+    let n = ref > 0 ? Math.round(total / (e.quantidade * ref)) : 0;
+    if (n < 1) n = Math.max(1, Math.round(it.quantidade) || 1);
+    it.cx = { e, n, total, unidade: ins.unidade, ref, embs,
+              antes: { quantidade: it.quantidade, unidade: it.unidade, preco_unitario: it.preco_unitario } };
+    aplicarCaixas(it);
+  }
+  // trocou o produto ou o modo: volta ao que a nota leu e pergunta de novo
+  function trocouProduto(it) {
+    if (it.cx) Object.assign(it, it.cx.antes);
+    it.cx = null; it.convertido = false;
+    prepararCaixa(it);
+  }
+  function blocoCaixa(it, k) {
+    const c = it.cx, un = esc(c.unidade);
+    const outras = c.embs.length > 1 ? `<div class="chips">${c.embs.map((e, i) =>
+      `<span class="chip ${e === c.e ? "on" : ""}" data-acao="trocaEmb" data-k="${k}" data-i="${i}">1 ${esc(e.nome)} = ${fmt(e.quantidade, 3)} ${un}</span>`).join("")}</div>` : "";
+    let compara = "";
+    if (c.ref > 0) {
+      const dif = (it.preco_unitario / c.ref - 1) * 100;
+      compara = Math.abs(dif) <= 12
+        ? `<div class="aviso ok">✓ perto do que você pagou da última vez (${brl(c.ref)} o ${un})</div>`
+        : `<div class="aviso bad">⚠️ ${dif > 0 ? "+" : ""}${fmt(dif, 0)}% contra a última compra (${brl(c.ref)} o ${un}). Confira o número de ${esc(plural(c.e.nome))}.</div>`;
+    }
+    return `<div class="caixa">
+      <div class="perg">📦 ${esc(quantas(c.e.nome))} vieram?
+        <span class="contador"><button data-acao="cxMenos" data-k="${k}">−</button><input inputmode="numeric" data-campo="caixas" data-k="${k}" value="${c.n}"><button data-acao="cxMais" data-k="${k}">+</button></span>
+      </div>
+      ${outras}
+      <div class="res">Total da nota <b>${brl(c.total)}</b> → <b>${fmt(it.quantidade, 3)} ${un}</b> a <b>${brl(it.preco_unitario)} o ${un}</b></div>
+      ${compara}
+      <button class="link" style="font-size:12.5px;font-weight:400;color:#8A8778" data-acao="semCaixa" data-k="${k}">não veio em ${esc(c.e.nome)}</button>
+    </div>`;
+  }
+
   // "Calda de chocolate" e "calda chocolate" são o mesmo produto (igual ao robô)
   const LIGACAO = new Set(["de", "da", "do", "das", "dos", "com", "e", "para", "p", "c"]);
   const chaveNome = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ")
@@ -225,8 +296,9 @@
       insumo_id: it.insumo_id, despesa_centro: it.despesa_centro || "",
       novo_nome: nomeProduto(it.nome_lido), novo_tipo: "",
       busca: it.insumo_id && insumoPorId(it.insumo_id) ? rotuloInsumo(insumoPorId(it.insumo_id)) : "",
-      remover: false, convertido: false,
+      remover: false, convertido: false, cx: null,
     }));
+    itens.forEach(prepararCaixa);
     pag.forma = D.formas[0]?.valor || "pix";
     pag.pago_em = D.hoje;
     pag.vencimentos = [proxSegunda(cab.data || D.hoje)];
@@ -257,6 +329,9 @@
     const pack = !it.convertido ? detectarEmbalagem(it.nome_lido) : null;
     let avisos = "";
     if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">❓ Escolha um produto da lista, cadastre um novo ou marque "não é insumo".</div>`;
+    // com a pergunta das caixas, ela resolve unidade, preço e embalagem de uma vez
+    if (ins && it.cx) avisos += blocoCaixa(it, k);
+    else {
     if (ins && ins.unidade !== it.unidade) avisos += `<div class="aviso bad">⚠️ ${esc(ins.nome)} é contado em <b>${esc(ins.unidade)}</b> e aqui está em <b>${esc(it.unidade)}</b>.
       <button class="chip az" data-acao="usarUnid" data-k="${k}">usar ${esc(ins.unidade)}</button></div>`;
     if (ins && ins.preco_ref && it.preco_unitario > ins.preco_ref * 1.01) {
@@ -281,6 +356,7 @@
     }
     if (pack && !temEmb && it.unidade === "un") avisos += `<div class="aviso warn">📦 Parece pacote com <b>${pack}</b>.
       <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
+    }
 
     let produto = "";
     if (it.modo === "estoque") produto = `<div class="ac"><input autocomplete="off" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque"><div class="dd" id="dd-prod-${k}"></div></div>`;
@@ -359,7 +435,7 @@
     const op = e.target.closest("[data-escolhe]"); if (!op) return;
     const tipo = op.dataset.escolhe, k = Number(op.dataset.k);
     if (tipo === "forn") { cab.fornecedor = op.dataset.v; cab.lido = ""; }
-    if (tipo === "prod") { const ins = insumoPorId(op.dataset.id); if (ins) { itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); } }
+    if (tipo === "prod") { const ins = insumoPorId(op.dataset.id); if (ins) { itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); trocouProduto(itens[k]); } }
     if (tipo === "novoProd") { itens[k].modo = "novo"; itens[k].novo_nome = nomeProduto(op.dataset.v); }
     escolhendo = false;
     render();
@@ -373,6 +449,9 @@
     if (!campo) return;
     if (el.id === "fornecedor") return;
     const it = itens[k];
+    if (campo === "caixas") { if (it.cx) { it.cx.n = num(el.value); aplicarCaixas(it); atualizaRodape(); } return; }
+    // mexeu na quantidade/preço à mão: a pergunta das caixas sai de cena
+    if (it.cx && ["quantidade", "preco_unitario", "total"].includes(campo)) { it.cx = null; it.convertido = true; }
     if (campo === "quantidade") { it.quantidade = num(el.value); atualizaTotalDe(k); }
     else if (campo === "preco_unitario") { it.preco_unitario = num(el.value); atualizaTotalDe(k); }
     else if (campo === "total") { const t = num(el.value); if (it.quantidade) it.preco_unitario = r4(t / it.quantidade); atualizaPrecoDe(k); }
@@ -388,14 +467,15 @@
       const achado = D.insumos.find((i) => rotuloInsumo(i) === el.value) || D.insumos.find((i) => norm(i.nome) === norm(el.value));
       it.insumo_id = achado ? achado.id : null;
       if (achado) it.busca = rotuloInsumo(achado);
+      trocouProduto(it);
       setTimeout(() => { if (!escolhendo) render(); }, 300); return;
     }
-    if (campo === "unidade") { itens[k].unidade = el.value; render(); return; }
+    if (campo === "unidade") { if (itens[k].cx) { itens[k].cx = null; itens[k].convertido = true; } itens[k].unidade = el.value; render(); return; }
     if (campo === "novo_tipo") { itens[k].novo_tipo = el.value; return; }
     if (campo === "despesa_centro") { itens[k].despesa_centro = el.value; return; }
     if (campo === "pago_em") { pag.pago_em = el.value; return; }
     if (campo === "venc") { pag.vencimentos[Number(el.dataset.i)] = el.value; return; }
-    if (["quantidade", "preco_unitario", "total"].includes(campo)) render(); // reavalia avisos
+    if (["quantidade", "preco_unitario", "total", "caixas"].includes(campo)) render(); // reavalia avisos
   });
   function atualizaTotalDe(k) {
     const el = $app.querySelector(`input[data-campo="total"][data-k="${k}"]`);
@@ -414,11 +494,15 @@
   $app.addEventListener("click", (e) => {
     const el = e.target.closest("[data-acao]"); if (!el) return;
     const a = el.dataset.acao, k = Number(el.dataset.k);
-    if (a === "modo") { itens[k].modo = el.dataset.v; if (el.dataset.v !== "nao") itens[k].despesa_centro = ""; }
+    if (a === "modo") { itens[k].modo = el.dataset.v; if (el.dataset.v !== "nao") itens[k].despesa_centro = ""; trocouProduto(itens[k]); }
     if (a === "tirar") itens[k].remover = true;
     if (a === "add") itens.push({ id: null, nome_lido: "", quantidade: 1, unidade: "un", preco_unitario: 0, modo: "estoque",
       insumo_id: null, despesa_centro: "", novo_nome: "", novo_tipo: "", busca: "", remover: false, convertido: true });
-    if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); } }
+    if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); trocouProduto(itens[k]); } }
+    if (a === "cxMenos" && itens[k].cx) { itens[k].cx.n -= 1; aplicarCaixas(itens[k]); }
+    if (a === "cxMais" && itens[k].cx) { itens[k].cx.n += 1; aplicarCaixas(itens[k]); }
+    if (a === "trocaEmb" && itens[k].cx) { const e = itens[k].cx.embs[Number(el.dataset.i)]; if (e) { const c = itens[k].cx; c.e = e; if (c.ref > 0) c.n = Math.round(c.total / (e.quantidade * c.ref)) || 1; aplicarCaixas(itens[k]); } }
+    if (a === "semCaixa" && itens[k].cx) { Object.assign(itens[k], itens[k].cx.antes); itens[k].cx = null; itens[k].convertido = true; }
     if (a === "usarUnid") { const ins = insumoPorId(itens[k].insumo_id); if (ins) itens[k].unidade = ins.unidade; }
     if (a === "emb") { const n = Number(el.dataset.n), it = itens[k]; const t = it.quantidade * it.preco_unitario;
       const ins = insumoPorId(it.insumo_id);
