@@ -9,6 +9,10 @@ import { podeVer } from "../lib/permissoes";
 // portas para a mesma pergunta — "como estão as vendas" — e quem abria
 // uma nunca sabia que a outra existia.
 import Dashboard from "./DashboardModulo";
+// O Desempenho (tempo de cozinha e setores) também mora aqui, dentro da aba
+// Operação, como sub-abas. O cartão próprio dele só fica para quem não vê
+// o Comercial (ver App.jsx).
+import Desempenho from "./Desempenho";
 import ComercialLinhaTempo, { ultimoDiaFechado } from "./ComercialLinhaTempo";
 import { MancheteMes, TresPerguntas, CurvaDoMes, LinhasQuePuxaram, Leitura, NoitesDaSemana, montarFrases, Comparando, faixaDatas } from "./ComercialMes";
 import { VendaDosItens, desmontarItens } from "./ComercialItens";
@@ -719,14 +723,26 @@ const ABAS = [
   // quem via o Dashboard vê as três, e não existe chave nova.
   { chave: "custos",   label: "Previsão e custos", chavePermissao: "dashboard" },
   { chave: "produtos", label: "Produtos",          chavePermissao: "dashboard" },
-  { chave: "operacao", label: "Operação",          chavePermissao: "dashboard" },
+  // Operação junta o painel do dia (chave "dashboard") e o antigo módulo
+  // Desempenho (chave "desempenho"): aparece para quem tem qualquer uma.
+  { chave: "operacao", label: "Operação",          chavePermissao: ["dashboard", "desempenho"] },
 ];
-const ABAS_DO_DASHBOARD = ["custos", "produtos", "operacao"];
 
-export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, onAba }) {
-  // a aba vai para o endereço: recarregar a página volta nela
+// Sub-abas da Operação. As chaves de permissão são as mesmas de
+// lib/permissoes.js e cargo_permissoes: nada novo no banco.
+const SUBABAS_OPERACAO = [
+  { chave: "painel",   label: "Painel do dia",      chavePermissao: "dashboard" },
+  { chave: "tempo",    label: "Tempo de cozinha",   chavePermissao: "desempenho", abaDesempenho: "analise" },
+  { chave: "setores",  label: "Produtos e setores", chavePermissao: "desempenho", abaDesempenho: "produtos" },
+  { chave: "antes",    label: "Antes da troca",     chavePermissao: "desempenho", abaDesempenho: "antes" },
+];
+
+export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, subInicial, onAba }) {
+  // a aba (e a sub-aba da Operação) vão para o endereço: recarregar volta nelas
   const [aba, setAbaInterna] = useState(() => (ABAS.some((a) => a.chave === abaInicial) ? abaInicial : "dia"));
-  const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a, null); };
+  const [subOp, setSubOpInterna] = useState(() => (SUBABAS_OPERACAO.some((a) => a.chave === subInicial) ? subInicial : null));
+  const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a, a === "operacao" ? subOp : null); };
+  const setSubOp = (s) => { setSubOpInterna(s); if (onAba) onAba("operacao", s); };
   const [dia, setDia] = useState(diaOperacional());
   const [vendas, setVendas] = useState(null);
   const [vendasErro, setVendasErro] = useState("");
@@ -806,13 +822,16 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, on
     if (ok) { setCopiado(true); setTimeout(() => setCopiado(false), 2500); }
   };
 
-  const abasVisiveis = ABAS.filter((a) => !a.chavePermissao
-    || perfil?.is_admin || podeVer(permissoes, a.chavePermissao));
-  const abaAtual = abasVisiveis.some((a) => a.chave === aba) ? aba : "dia";
+  const pode = (chave) => !chave || perfil?.is_admin
+    || [].concat(chave).some((c) => podeVer(permissoes, c));
+  const abasVisiveis = ABAS.filter((a) => pode(a.chavePermissao));
+  const abaAtual = abasVisiveis.some((a) => a.chave === aba) ? aba : (abasVisiveis[0]?.chave || "dia");
+  const subVisiveis = SUBABAS_OPERACAO.filter((a) => pode(a.chavePermissao));
+  const subAtual = subVisiveis.find((a) => a.chave === subOp) || subVisiveis[0] || null;
   const subtitulo = abaAtual === "dia" ? formatDiaLabel(dia)
     : abaAtual === "mes" ? "Três meses, linhas, produtos e previsão"
     : abaAtual === "produtos" ? "Linhas de produto, ranking e o que está sem linha"
-    : abaAtual === "operacao" ? "Faturamento, canais, cancelamentos e checklists"
+    : abaAtual === "operacao" ? "Painel do dia, tempo de cozinha e setores"
     : "Faturamento previsto, custos e margem";
 
   return (
@@ -935,7 +954,33 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, on
             no mesmo lugar, que recebe qual parte mostrar: trocar entre
             Previsão e custos, Produtos e Operação não recarrega nada e não
             interrompe a carga do histórico. */}
-        {ABAS_DO_DASHBOARD.includes(abaAtual) && <Dashboard secao={abaAtual} />}
+        {/* Sub-abas da Operação: painel do dia + o antigo Desempenho */}
+        {abaAtual === "operacao" && subVisiveis.length > 1 && (
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 16, padding: 4,
+                        background: "#EFE9DA", borderRadius: 12, width: "fit-content", maxWidth: "100%" }}>
+            {subVisiveis.map((a) => {
+              const ativo = subAtual?.chave === a.chave;
+              return (
+                <button key={a.chave} onClick={() => setSubOp(a.chave)}
+                  style={{ border: "none", borderRadius: 9, padding: "7px 13px", fontSize: 12.5, fontWeight: 700,
+                           cursor: "pointer", fontFamily: "inherit",
+                           background: ativo ? "#FFFFFF" : "transparent", color: ativo ? "#22231F" : "#55534A",
+                           boxShadow: ativo ? "0 1px 2px rgba(0,0,0,.08)" : "none" }}>
+                  {a.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {(abaAtual === "custos" || abaAtual === "produtos" || (abaAtual === "operacao" && subAtual?.chave === "painel"))
+          && <Dashboard secao={abaAtual} />}
+
+        {abaAtual === "operacao" && subAtual?.abaDesempenho && (
+          <Desempenho embutido perfil={perfil} permissoes={permissoes}
+            abaExterna={subAtual.abaDesempenho}
+            onIrPara={(a) => { const alvo = SUBABAS_OPERACAO.find((x) => x.abaDesempenho === a); if (alvo) setSubOp(alvo.chave); }} />
+        )}
 
         {/* O relatório do WhatsApp só é montado na aba Dia, mas a previsão
             que entra nele vem do painel do mês. Por isso ele fica montado
