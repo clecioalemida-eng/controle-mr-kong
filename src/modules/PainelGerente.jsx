@@ -25,8 +25,11 @@
 //   * cancelamentos e faturamento: o cache de pedidos.
 //   * checklists: registros_checklist, separados por setor. Conta o que
 //     foi feito, em qualquer horário da noite (Clécio, 17/12/2026).
-//   * Google, CMV real × ficha, recibos e advertências: gerente_premio_mes,
-//     que só o administrador lança.
+//   * CMV real × ficha: função painel_gerente_cmv (migração 246). CMV da
+//     ficha igual ao do DRE; a perda além da ficha sai das contagens de
+//     estoque do mês (o que o sistema esperava − o contado, × custo).
+//   * Google, recibos e advertências: gerente_premio_mes, que só o
+//     administrador lança.
 //
 // Quem vê o quê: administrador vê as duas e lança; cargo Gerente vê só o
 // cartão da gerente; cargo Subgerente vê só o da subgerente.
@@ -180,14 +183,22 @@ function calcular(d) {
     };
   }
   {
-    const real = cfg.cmv_real != null ? Number(cfg.cmv_real) : null;
-    const ficha = cfg.cmv_ficha != null ? Number(cfg.cmv_ficha) : null;
-    const v = real != null && ficha != null ? arred(real - ficha, 2) : null;
+    const c = d.cmv || {};
+    const receita = Number(c.receita) || 0;
+    const contagens = Number(c.contagens) || 0;
+    const ficha = receita > 0 ? arred((Number(c.cmv_ficha_rs) / receita) * 100, 2) : null;
+    const perdas = Number(c.perdas_rs) || 0;
+    const v = contagens > 0 && receita > 0 ? arred((perdas / receita) * 100, 2) : null;
     leituras.cmv = {
       rotulo: "CMV real × ficha técnica", valor: v == null ? null : Math.max(0, v),
       valorTxt: v == null ? "—" : `${num(v, 2)} ${Math.abs(v) === 1 ? "ponto" : "pontos"}`,
-      detalhe: v == null ? "ainda não lançado neste mês" : `real ${num(real, 2)}% × ficha ${num(ficha, 2)}% do faturamento`,
-      obs: v == null ? "O Clécio lança o CMV real (com a contagem do fim do mês) e o da ficha técnica." : "A contagem do estoque precisa ser feita ou conferida por outra pessoa.",
+      detalhe: v == null
+        ? `nenhuma contagem de estoque no mês${ficha != null ? ` · CMV pela ficha ${num(ficha, 1)}%` : ""}`
+        : `real ${num(ficha + v, 1)}% × ficha ${num(ficha, 1)}% · perda de ${brl0(perdas)} em ${contagens} ${contagens > 1 ? "contagens" : "contagem"}`,
+      obs: v == null
+        ? "Sem contagem do estoque, este KPI fica zerado. Conte pelo menos uma vez por semana, feita ou conferida por quem não é a gerente."
+        : `A perda é o que o sistema esperava ter menos o que foi contado, vezes o custo. Última contagem: ${dataCurta(c.ultima_contagem)}.`,
+      link: ["#checklist", "abrir o Checklist (contagem)"],
     };
   }
   {
@@ -439,8 +450,16 @@ export default function PainelGerente({ perfil, onVoltar, abaInicial, onAba }) {
   const carregar = useCallback(async () => {
     setCarregando(true);
     setErro(null);
-    const { data, error } = await supabase.rpc("painel_gerente", { p_mes: mes });
-    if (error) {
+    const [{ data, error }, cmvResp] = await Promise.all([
+      supabase.rpc("painel_gerente", { p_mes: mes }),
+      supabase.rpc("painel_gerente_cmv", { p_mes: mes }),
+    ]);
+    if (!error && cmvResp.error) {
+      setErro(/painel_gerente_cmv/.test(cmvResp.error.message || "")
+        ? "Falta rodar a migração 246 no Supabase (SQL Editor)."
+        : cmvResp.error.message);
+      setDados(null);
+    } else if (error) {
       setErro(/painel_gerente/.test(error.message || "") && /function|função/i.test(error.message || "")
         ? "Falta rodar a migração 245 no Supabase."
         : error.message);
@@ -449,7 +468,7 @@ export default function PainelGerente({ perfil, onVoltar, abaInicial, onAba }) {
       setErro("Falta rodar a migração 245 no Supabase (SQL Editor).");
       setDados(null);
     } else {
-      setDados(data);
+      setDados({ ...data, cmv: cmvResp.data || {} });
     }
     setCarregando(false);
   }, [mes]);
@@ -563,8 +582,6 @@ function Lancamento({ mes, dados, calculo, fechado, aoSalvar }) {
       google_nota: txt(cfg.google_nota),
       google_avaliacoes: cfg.google_avaliacoes != null ? String(cfg.google_avaliacoes) : "",
       google_sem_resposta: String(cfg.google_sem_resposta || 0),
-      cmv_real: txt(cfg.cmv_real),
-      cmv_ficha: txt(cfg.cmv_ficha),
       noites_sem_recibo: String(cfg.noites_sem_recibo || 0),
       falta_advertencia: !!cfg.falta_advertencia,
       falta_advertencia_sub: !!cfg.falta_advertencia_sub,
@@ -630,8 +647,6 @@ function Lancamento({ mes, dados, calculo, fechado, aoSalvar }) {
         </div>
         <div style={{ ...miniLabel, margin: "14px 0 8px" }}>{calculo.gerente.nome} (gerente)</div>
         <div style={grid3}>
-          {campo("CMV real do mês (% do faturamento)", "cmv_real", { inputMode: "decimal", placeholder: "ex.: 30,6" })}
-          {campo("CMV pela ficha técnica (%)", "cmv_ficha", { inputMode: "decimal", placeholder: "ex.: 28" })}
           {simNao("Falta injustificada ou advertência", "falta_advertencia")}
           <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: "#55534A" }}>
             Fase da transição
@@ -665,7 +680,7 @@ function Lancamento({ mes, dados, calculo, fechado, aoSalvar }) {
           {fechado
             ? `Mês fechado${cfg.fechado_em ? ` em ${dataCurta(cfg.fechado_em)}` : ""}: os números estão congelados. Para mudar, reabra.`
             : mesInteiroApurado
-              ? "O mês inteiro já está apurado. Lance o Google e o CMV, confira e feche: os prêmios congelam e vão para o histórico."
+              ? "O mês inteiro já está apurado. Lance o Google, confira e feche: os prêmios congelam e vão para o histórico."
               : "O botão de fechar libera depois que a última noite do mês estiver apurada."}
         </div>
       </div>
@@ -682,8 +697,6 @@ function configDoForm(form) {
     google_nota: decimal(form.google_nota),
     google_avaliacoes: form.google_avaliacoes === "" || form.google_avaliacoes == null ? null : parseInt(form.google_avaliacoes, 10),
     google_sem_resposta: parseInt(form.google_sem_resposta, 10) || 0,
-    cmv_real: decimal(form.cmv_real),
-    cmv_ficha: decimal(form.cmv_ficha),
     noites_sem_recibo: parseInt(form.noites_sem_recibo, 10) || 0,
     falta_advertencia: !!form.falta_advertencia,
     falta_advertencia_sub: !!form.falta_advertencia_sub,
@@ -692,9 +705,6 @@ function configDoForm(form) {
 }
 function validar(l) {
   if (l.google_nota != null && (Number.isNaN(l.google_nota) || l.google_nota < 1 || l.google_nota > 5)) return "A nota do Google vai de 1 a 5.";
-  for (const [k, nome] of [["cmv_real", "CMV real"], ["cmv_ficha", "CMV da ficha"]]) {
-    if (l[k] != null && (Number.isNaN(l[k]) || l[k] < 0 || l[k] > 100)) return `O ${nome} é um percentual entre 0 e 100.`;
-  }
   return null;
 }
 
@@ -778,7 +788,7 @@ function Historico({ dados, atual, mes, mesAtual, quem }) {
 const COMO_MEDE = {
   tempo: `Média do pedido aceito até o "pronto" no KDS. Pedido sem "pronto" entra como ${TEMPO_SEM_PRONTO} min.`,
   entrega: "Delivery, do pedido criado até ser fechado no CardápioWeb.",
-  cmv: "CMV real (estoque inicial + compras − contagem final) menos o CMV pela ficha técnica, em pontos do faturamento. A contagem é feita ou conferida por outra pessoa.",
+  cmv: "Quanto o CMV real passou do CMV pela ficha técnica, em pontos do faturamento. Sai sozinho: a perda é o que o sistema esperava ter no estoque menos o que foi contado, vezes o custo. Sem contagem no mês, fica zerado. A contagem é feita ou conferida por quem não é a gerente.",
   checklist: "Abertura e fechamento dos setores dela, nas noites em que a casa abriu. Vale ter feito, em qualquer horário da noite. Na subgerente, o recibo assinado conta como mais um item por noite.",
   cancelamento: "Venda perdida dividida pelo faturamento do mês.",
   google: `Nota das avaliações novas do mês. Cada reclamação sem resposta tira ${PENALIDADE_GOOGLE} pontos do KPI.`,
