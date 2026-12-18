@@ -355,7 +355,10 @@ function Demonstrativo({ irPara }) {
     if (c === "3.1") return "cmv";
     if (c === "3.3") return "perdas";
     if (c === "2.5") return "servico";
-    if (c === "2.2" || c === "2.3") return "taxas";
+    // 2.3 e 2.4 vêm das faturas de Keeta, iFood e 99 (Financeiro →
+    // Aplicativos, migração 247), não mais da forma de pagamento.
+    if (c === "2.3" || c === "2.4") return "aplicativos";
+    if (c === "2.2") return "taxas";
     if (c === "10.1") return "depreciacao";
     return "despesa";
   };
@@ -623,6 +626,13 @@ function Demonstrativo({ irPara }) {
                               {tipo === "taxas" && (
                                 <>Vem das <b>formas de pagamento dos pedidos</b>, cada uma com o percentual
                                 cadastrado na aba Configuração.</>
+                              )}
+                              {tipo === "aplicativos" && (
+                                <>Vem das <b>faturas de Keeta, iFood e 99Food</b>, lançadas em
+                                Financeiro → <b>Aplicativos</b>. O percentual de cada fatura (comissão em
+                                2.3; promoções, cancelamentos e ajustes em 2.4) é aplicado sobre as vendas
+                                do aplicativo no CardápioWeb. Dia sem fatura usa o percentual da fatura mais
+                                próxima; aplicativo sem fatura nenhuma usa o % da aba Configuração.</>
                               )}
                               {tipo === "depreciacao" && (
                                 <>Vem do <b>imobilizado</b>: o valor de cada bem dividido pela vida útil em
