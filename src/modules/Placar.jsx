@@ -315,12 +315,7 @@ const DEPARTAMENTOS = [
   {
     chave: "compras", nome: "📦 Compras e estoque", fonte: "Supply Chain",
     cartoes: [
-      { chave: "notas_no_prazo", nome: "Notas lançadas no prazo", un: "pts",
-        v: (d) => d.notas ? d.notas_no_prazo / d.notas * 100 : null,
-        fmt: (v) => `${num(v, 0)}%`,
-        meta: (m) => `lançada até o dia seguinte · meta ${num(m, 0)}%`,
-        extra: (d) => d.notas ? `${d.notas_no_prazo} de ${d.notas} notas` : null,
-        detalhe: "notas_no_prazo" },
+      // "Notas lançadas no prazo" saiu do Placar (Clécio, 18/12/2026).
       { chave: "abaixo_minimo", nome: "Itens abaixo do mínimo", menor: true, un: "",
         // Hoje só 1 insumo tem mínimo cadastrado: com tão pouco, fica cinza.
         v: (d) => d.insumos_com_minimo >= 5 ? Number(d.abaixo_minimo) : null,
@@ -332,9 +327,12 @@ const DEPARTAMENTOS = [
       { chave: "contagem", nome: "Contagem de estoque", semDado: "ainda não medido" },
     ],
   },
-  {
-    chave: "clientes", nome: "❤️ Clientes", fonte: "CRM · Marketing",
-    cartoes: [
+];
+
+// "Clientes que voltaram" e "Aceitaram mensagens" saíram do Placar e foram
+// para o CRM → Clientes (Clécio, 18/12/2026). Os números vêm da migração
+// 254, que a atendente do CRM também pode ver. Ver PlacarClientes, no fim.
+const CARTOES_CLIENTES = [
       { chave: "voltaram", nome: "Clientes que voltaram", un: "pts",
         v: (d) => d.clientes ? d.voltaram / d.clientes * 100 : null,
         fmt: (v) => `${num(v, 0)}%`,
@@ -344,10 +342,8 @@ const DEPARTAMENTOS = [
       { chave: "aceite", nome: "Aceitaram mensagens", soma: true, un: "",
         v: (d) => Number(d.aceite) || 0,
         fmt: (v) => `+${num(v, 0)}`,
-        meta: (m) => `novos no período · meta +${num(m, 0)} no mês`,
+        meta: (m, d, ctx) => `novos no período · meta +${num(m, 0)}${ctx?.modo === "mes" ? " no mês" : ""}`,
         detalhe: "aceite" },
-    ],
-  },
 ];
 
 // Como cada lista aparece ao tocar no cartão.
@@ -442,13 +438,13 @@ const DETALHES = {
   voltaram: {
     titulo: "Clientes que voltaram", descricao: "Quem comprou no período (identificado no CardápioWeb), de quem mais pediu para quem menos. \"Voltou\" = já tinha comprado nos 6 meses anteriores.",
     filtro: { campo: "voltou", opcoes: [[true, "voltaram"], [false, "primeira vez"]] },
+    chamada: (p) => supabase.rpc("crm_placar_clientes_detalhe", { p_chave: "voltaram", p_inicio: p.inicio, p_fim: p.fim }),
     colunas: [["Cliente", (l) => l.cliente], ["Pedidos", (l) => l.pedidos, null, true], ["Gasto", (l) => brl(l.gasto), null, true],
-      ["", (l) => (l.voltou ? "voltou" : "novo"), (l) => (l.voltou ? "bom" : null), true]],
-    tela: ["crm", "CRM → Clientes"] },
+      ["", (l) => (l.voltou ? "voltou" : "novo"), (l) => (l.voltou ? "bom" : null), true]] },
   aceite: {
     titulo: "Aceitaram mensagens", descricao: "Clientes que passaram a aceitar mensagens no período.",
-    colunas: [["Cliente", (l) => l.cliente], ["Quando", (l) => dataCurta(l.quando)], ["Por onde", (l) => l.origem || "—", null, true]],
-    tela: ["crm", "CRM → Clientes"] },
+    chamada: (p) => supabase.rpc("crm_placar_clientes_detalhe", { p_chave: "aceite", p_inicio: p.inicio, p_fim: p.fim }),
+    colunas: [["Cliente", (l) => l.cliente], ["Quando", (l) => dataCurta(l.quando)], ["Por onde", (l) => l.origem || "—", null, true]] },
 };
 
 // Listas das estações (migração 252): vêm de outra função do banco.
@@ -499,7 +495,10 @@ const META_INFO = [
   ["tempo_espetinho", "Espetinho · máximo", "min"], ["tempo_bar", "Bar e açaí · máximo", "min"], ["entregas_noite", "Entregas por noite", ""], ["tempo_saida", "Tempo até sair · máximo", "min"],
   ["tempo_entrega", "Tempo total da entrega · máximo", "min"], ["cancelamento", "Cancelamentos · máximo", "%"], ["google", "Nota do Google", "★"],
   ["checklist", "Checklists feitos", "%"], ["custo_pessoal", "Custo de pessoal · máximo", "%"], ["hora_extra", "Hora extra no mês · máximo", "h"],
-  ["notas_no_prazo", "Notas lançadas no prazo", "%"], ["abaixo_minimo", "Itens abaixo do mínimo · máximo", ""],
+  ["abaixo_minimo", "Itens abaixo do mínimo · máximo", ""],
+];
+// As metas dos números de clientes ficam no CRM → Clientes.
+const META_INFO_CLIENTES = [
   ["voltaram", "Clientes que voltaram", "%"], ["aceite", "Aceites de mensagem no mês", ""],
 ];
 
@@ -949,7 +948,7 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
 // ---------------------------------------------------------------------------
 // Aba Metas
 // ---------------------------------------------------------------------------
-function AbaMetas({ perfil }) {
+function AbaMetas({ perfil, lista = META_INFO, rpcMetas = "placar_resumo", compacto = false }) {
   const isAdmin = !!perfil?.is_admin;
   const [metas, setMetas] = useState(null);
   const [form, setForm] = useState({});
@@ -959,8 +958,12 @@ function AbaMetas({ perfil }) {
 
   const carregar = useCallback(async () => {
     // Período de uma noite: só para ler as metas que valem agora.
-    const { data, error } = await supabase.rpc("placar_resumo", { p_inicio: noiteDeHoje(), p_fim: noiteDeHoje() });
-    if (error) { setErro(/placar_resumo/.test(error.message || "") ? "Falta rodar a migração 250 no Supabase (SQL Editor)." : error.message); return; }
+    const { data, error } = await supabase.rpc(rpcMetas, { p_inicio: noiteDeHoje(), p_fim: noiteDeHoje() });
+    if (error) {
+      const falta = new RegExp(rpcMetas).test(error.message || "");
+      setErro(falta ? `Falta rodar a migração ${rpcMetas === "placar_resumo" ? "250" : "254"} no Supabase (SQL Editor).` : error.message);
+      return;
+    }
     const m = data?.metas || {};
     setMetas(m);
     setForm(Object.fromEntries(Object.entries(m).map(([k, v]) => [k, String(v).replace(".", ",")])));
@@ -971,7 +974,7 @@ function AbaMetas({ perfil }) {
   async function salvar() {
     setSalvando(true); setErro(null); setAviso(null);
     let mudou = 0;
-    for (const [chave] of META_INFO.filter(([k]) => metas[k] != null)) {
+    for (const [chave] of lista.filter(([k]) => metas[k] != null)) {
       // "1.500,50" e "4,7" viram número; "4.7" (com ponto) também vale.
       const bruto = String(form[chave] ?? "").trim();
       const texto = bruto.includes(",") ? bruto.replace(/\./g, "").replace(",", ".") : bruto;
@@ -999,7 +1002,7 @@ function AbaMetas({ perfil }) {
   return (
     <>
       <div style={{ ...cardStyle, padding: "6px 14px" }}>
-        {META_INFO.filter(([k]) => metas[k] != null).map(([chave, nome, un]) => (
+        {lista.filter(([k]) => metas[k] != null).map(([chave, nome, un]) => (
           <div key={chave} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F0EBDD", fontSize: 13, gap: 10 }}>
             <span>{nome}</span>
             <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1024,12 +1027,12 @@ function AbaMetas({ perfil }) {
           {erro && <span style={{ fontSize: 12.5, color: "#A32D2D" }}>{erro}</span>}
         </div>
       )}
-      <div style={notaStyle}>
+      {!compacto && <div style={notaStyle}>
         {isAdmin ? "Só o administrador muda as metas." : "As metas são definidas pelo administrador."} Cada mês guarda as metas que valiam
         nele: mudar hoje vale deste mês em diante e não reescreve o placar dos meses passados.
         As metas de tempo de lanche, tempo de entrega, cancelamentos, Google e checklists aqui são só a linha do Placar;
         o prêmio da gerente usa a régua dele, na aba Prêmio da gerente.
-      </div>
+      </div>}
     </>
   );
 }
@@ -1040,14 +1043,13 @@ function AbaMetas({ perfil }) {
 function ComoFunciona() {
   return (
     <div style={{ ...cardStyle, fontSize: 13, color: "#3D3B35", lineHeight: 1.6 }}>
-      <p style={{ marginTop: 0 }}><b>O que é.</b> O Placar junta, numa tela só, os números de cada departamento contra uma meta: cozinha, entrega, salão, vendas, gente, compras e clientes.</p>
+      <p style={{ marginTop: 0 }}><b>O que é.</b> O Placar junta, numa tela só, os números de cada departamento contra uma meta: cozinha, entrega, salão, vendas, gente e compras. Os números de clientes (quem voltou e quem aceitou mensagens) ficam no CRM → Clientes.</p>
       <p><b>As cores.</b> Verde: na meta. Amarelo: perto, até 10% fora. Vermelho: longe da meta. Cinza: ainda não medido.</p>
       <p><b>O período.</b> Noite, semana (terça a domingo) ou mês. A noite vai das 17h às 04h e conta pelo dia em que abriu. A noite de hoje entra amanhã, depois que o robô baixa as vendas às 05:30.</p>
-      <p><b>Metas que somam.</b> Faturamento, hora extra e aceites de mensagem crescem com o período: numa semana, a meta é a do mês dividida pelas noites. No mês em andamento, o faturamento compara a projeção (média por noite × noites do mês).</p>
+      <p><b>Metas que somam.</b> Faturamento e hora extra crescem com o período: numa semana, a meta é a do mês dividida pelas noites. No mês em andamento, o faturamento compara a projeção (média por noite × noites do mês).</p>
       <p><b>Tocar no cartão.</b> Abre a lista do que deu aquele número, do pior para o melhor, com a planilha para baixar e o atalho para a tela de origem.</p>
       <p><b>Tempo de lanche.</b> Média do aceito até o pronto no KDS. Pedido sem "pronto" entra como 18 min, igual ao prêmio: não vale a pena deixar de marcar.</p>
       <p><b>Tempo por estação.</b> O CardápioWeb marca "pronto" no pedido inteiro, não em cada item. Por isso o tempo da chapa é o tempo dos pedidos que têm item da chapa; pedido com lanche e açaí conta nas duas estações. A média só usa os pedidos marcados, e o cartão mostra junto quantos ficaram sem "pronto". Quando quase ninguém marca, o cartão fica cinza. A estação vem do cadastro do prato, em Fichas técnicas.</p>
-      <p><b>Clientes que voltaram.</b> Dos clientes identificados no CardápioWeb que compraram no período, quantos já tinham comprado nos 6 meses antes.</p>
       <p style={{ marginBottom: 0 }}><b>O prêmio.</b> A etiqueta <span style={{ fontSize: 10.5, fontWeight: 700, color: "#6B2FBF", background: "#F1E9FB", padding: "1px 6px", borderRadius: 5 }}>prêmio</span> marca os números que pagam a gerente. O cálculo do prêmio continua na aba Prêmio da gerente, com as réguas dele.</p>
     </div>
   );
@@ -1094,4 +1096,115 @@ function chip(on) {
     fontSize: 11.5, padding: "4px 10px", borderRadius: 99, border: "none", cursor: "pointer", fontFamily: "inherit",
     background: on ? "#22231F" : "#F6F1E7", color: on ? "#FFFFFF" : "#5F5E5A", fontWeight: 700,
   };
+}
+
+// ---------------------------------------------------------------------------
+// PlacarClientes: os dois números de clientes, no topo do CRM → Clientes.
+// Mesmo cálculo, cores e lista do Placar, pela migração 254 (a atendente
+// do CRM vê, sem precisar da permissão do Placar). Metas: só administrador.
+// ---------------------------------------------------------------------------
+export function PlacarClientes({ perfil, permissoes }) {
+  const [modo, setModo] = useState("mes");
+  const [ancora, setAncora] = useState(ultimaNoiteFechada());
+  const [dados, setDados] = useState(null);
+  const [anterior, setAnterior] = useState(null);
+  const [erro, setErro] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [aberto, setAberto] = useState(null);
+  const [verMetas, setVerMetas] = useState(false);
+
+  const periodo = useMemo(() => periodoDe(modo, ancora), [modo, ancora]);
+  const periodoAnterior = useMemo(() => periodoDe(modo, andar(modo, ancora, -1)), [modo, ancora]);
+
+  // Só vale a resposta da última busca (ver AbaPlacar).
+  const buscaAtual = useRef(0);
+  const carregar = useCallback(async () => {
+    const minhaBusca = ++buscaAtual.current;
+    setCarregando(true); setErro(null); setDados(null); setAnterior(null);
+    const [atual, ant] = await Promise.all([
+      supabase.rpc("crm_placar_clientes", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
+      supabase.rpc("crm_placar_clientes", { p_inicio: periodoAnterior.inicio, p_fim: periodoAnterior.fim }),
+    ]);
+    if (minhaBusca !== buscaAtual.current) return;
+    if (atual.error) {
+      setErro(/crm_placar_clientes/.test(atual.error.message || "")
+        ? "Falta rodar a migração 254 no Supabase (SQL Editor)." : atual.error.message);
+    } else {
+      setDados(atual.data);
+      setAnterior(ant.error ? null : ant.data);
+    }
+    setCarregando(false);
+  }, [periodo, periodoAnterior]);
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  const ctx = useMemo(() => {
+    const mes = periodoDe("mes", periodo.inicio);
+    const noitesMes = noitesAbertas(mes.inicio, mes.fim);
+    const noitesPeriodo = noitesAbertas(periodo.inicio, periodo.fim);
+    return { noitesMes, noitesTotal: noitesPeriodo, fator: noitesMes ? noitesPeriodo / noitesMes : 1, projetar: false, modo };
+  }, [periodo, modo]);
+
+  const cartoes = useMemo(() => (dados && dados.apurado_ate
+    ? CARTOES_CLIENTES.map((c) => avaliar(c, dados, anterior, dados.metas || {}, ctx)) : []), [dados, anterior, ctx]);
+  const podeAvancar = periodoDe(modo, andar(modo, ancora, 1)).inicio <= ultimaNoiteFechada();
+  const isAdmin = !!perfil?.is_admin || !!dados?.eh_admin;
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 10, overflow: "hidden" }}>
+          {[["noite", "Noite"], ["semana", "Semana"], ["mes", "Mês"]].map(([k, l]) => (
+            <button key={k} onClick={() => setModo(k)} style={{
+              border: "none", padding: "7px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              background: modo === k ? "#F0EBDD" : "transparent", color: modo === k ? "#22231F" : "#5F5E5A",
+            }}>{l}</button>
+          ))}
+        </div>
+        <button onClick={() => setAncora(andar(modo, ancora, -1))} style={iconBtn} aria-label="Anterior"><ChevronLeft size={16} /></button>
+        <b style={{ fontSize: 13.5, color: "#22231F" }}>{nomePeriodo(modo, periodo)}</b>
+        <button onClick={() => podeAvancar && setAncora(andar(modo, ancora, 1))} disabled={!podeAvancar}
+          style={{ ...iconBtn, opacity: podeAvancar ? 1 : 0.35 }} aria-label="Próximo"><ChevronRight size={16} /></button>
+        {isAdmin && (
+          <button onClick={() => setVerMetas((v) => !v)} style={{ ...botao2, marginLeft: "auto" }}>
+            {verMetas ? "Fechar metas" : "Metas"}
+          </button>
+        )}
+      </div>
+
+      {verMetas && isAdmin && (
+        <div style={{ marginBottom: 10 }}>
+          <AbaMetas perfil={{ ...perfil, is_admin: true }} lista={META_INFO_CLIENTES} rpcMetas="crm_placar_clientes" compacto />
+        </div>
+      )}
+
+      {carregando && (
+        <div style={{ ...cardStyle, display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13 }}>
+          <Loader2 size={16} className="spin" /> Juntando os números…
+        </div>
+      )}
+      {!carregando && erro && <div style={avisoBloqueio}><AlertTriangle size={16} /> {erro}</div>}
+      {!carregando && dados && !dados.apurado_ate && (
+        <div style={avisoBloqueio}><AlertTriangle size={16} /> Esta noite ainda não fechou: os números entram depois das 05:30.</div>
+      )}
+      {!carregando && cartoes.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
+          {cartoes.map((c) => <Cartao key={c.chave} c={c} onAbrir={() => c.detalhe && setAberto(c)} />)}
+        </div>
+      )}
+
+      {aberto && (
+        <Detalhe
+          cartao={aberto}
+          periodo={periodo}
+          nomePeriodo={nomePeriodo(modo, periodo)}
+          metas={dados?.metas || {}}
+          ctx={ctx}
+          perfil={perfil}
+          permissoes={permissoes}
+          onFechar={() => setAberto(null)}
+        />
+      )}
+    </div>
+  );
 }
