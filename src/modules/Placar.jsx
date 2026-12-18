@@ -1,0 +1,975 @@
+// ===== Placar.jsx =====
+// O módulo "Gerente" virou "Placar" (Clécio, 18/12/2026; mockup em
+// docs/mockup_placar.html). A chave continua "gerente": o endereço
+// #gerente, a permissão e a linha da tabela `modulos` são os mesmos.
+//
+// Abas:
+//   * Placar: os números da noite, da semana ou do mês, por departamento,
+//     contra a meta. Verde = na meta; amarelo = perto (até 10% fora);
+//     vermelho = longe; cinza = ainda não medido. Tocar num cartão abre os
+//     itens que deram aquele número, com planilha e atalho para a tela de
+//     origem.
+//   * Prêmio da gerente: o Painel da gerente de antes, sem mudança
+//     (PainelGerente.jsx).
+//   * Metas: o administrador muda; cada mês guarda a meta que valia nele.
+//   * Como funciona.
+//
+// Os números vêm da migração 250: placar_resumo(inicio, fim) traz todos de
+// uma vez e placar_detalhe(chave, inicio, fim) traz os itens de um cartão.
+// A noite de hoje só entra no dia seguinte, depois do robô das 05:30.
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Loader2, AlertTriangle, X, Download } from "lucide-react";
+import { supabase } from "../lib/supabaseClient";
+import { podeVer } from "../lib/permissoes";
+import PainelGerente from "./PainelGerente";
+
+// ---------------------------------------------------------------------------
+// Datas (a noite: 17h às 04h, corte às 05h)
+// ---------------------------------------------------------------------------
+const DIAS_SEMANA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
+  "agosto", "setembro", "outubro", "novembro", "dezembro"];
+
+function pad(n) { return String(n).padStart(2, "0"); }
+function iso(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function deIso(s) { const [a, m, d] = String(s).slice(0, 10).split("-").map(Number); return new Date(a, m - 1, d); }
+function somarDias(s, n) { const d = deIso(s); d.setDate(d.getDate() + n); return iso(d); }
+function noiteDeHoje() { const d = new Date(Date.now() - 5 * 3600 * 1000); return iso(d); }
+// A última noite que já está no cache é a de ontem.
+function ultimaNoiteFechada() { return somarDias(noiteDeHoje(), -1); }
+
+// Noites em que a casa abre no intervalo: segunda fecha.
+function noitesAbertas(inicio, fim) {
+  let n = 0;
+  for (let d = inicio; d <= fim; d = somarDias(d, 1)) if (deIso(d).getDay() !== 1) n += 1;
+  return n;
+}
+
+function periodoDe(modo, ancora) {
+  if (modo === "noite") return { inicio: ancora, fim: ancora };
+  if (modo === "semana") {
+    // Semana de terça a domingo (segunda a casa fecha), que contém a âncora.
+    const dow = deIso(ancora).getDay();             // 0 = domingo
+    const desdeTerca = (dow + 5) % 7;              // ter = 0 … seg = 6
+    const inicio = somarDias(ancora, -desdeTerca);
+    return { inicio, fim: somarDias(inicio, 6) };
+  }
+  const d = deIso(ancora);
+  const inicio = iso(new Date(d.getFullYear(), d.getMonth(), 1));
+  const fim = iso(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+  return { inicio, fim };
+}
+
+function andar(modo, ancora, passo) {
+  if (modo === "noite") {
+    let d = somarDias(ancora, passo);
+    if (deIso(d).getDay() === 1) d = somarDias(d, passo); // pula a segunda
+    return d;
+  }
+  if (modo === "semana") return somarDias(ancora, 7 * passo);
+  const d = deIso(ancora);
+  return iso(new Date(d.getFullYear(), d.getMonth() + passo, 1));
+}
+
+function nomePeriodo(modo, p) {
+  const i = deIso(p.inicio);
+  if (modo === "noite") return `${DIAS_SEMANA[i.getDay()]} ${pad(i.getDate())}/${pad(i.getMonth() + 1)}`;
+  if (modo === "semana") {
+    const f = deIso(p.fim);
+    return `${pad(i.getDate())}/${pad(i.getMonth() + 1)} a ${pad(f.getDate())}/${pad(f.getMonth() + 1)}`;
+  }
+  const nome = MESES[i.getMonth()];
+  return `${nome[0].toUpperCase()}${nome.slice(1)} de ${i.getFullYear()}`;
+}
+
+function noiteCurta(s) {
+  if (!s) return "";
+  const d = deIso(s);
+  return `${DIAS_SEMANA[d.getDay()]} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+}
+function dataCurta(s) { if (!s) return ""; const [, m, d] = String(s).slice(0, 10).split("-"); return `${d}/${m}`; }
+
+// ---------------------------------------------------------------------------
+// Números
+// ---------------------------------------------------------------------------
+function num(v, casas = 1) {
+  return (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
+}
+function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+function brlCurto(v) {
+  const n = Number(v) || 0;
+  if (Math.abs(n) >= 10000) return `R$ ${num(n / 1000, 1)} mil`;
+  return brl(n);
+}
+function div(a, b) { return b ? a / b : null; }
+
+// Cor do cartão. "menor" = quanto menor, melhor.
+function corDe(valor, meta, menor) {
+  if (valor == null || meta == null || Number.isNaN(valor)) return "n";
+  if (menor) {
+    if (valor <= meta) return "g";
+    if (valor <= meta * 1.1 + 1e-9) return "y";
+    return "r";
+  }
+  if (valor >= meta) return "g";
+  if (valor >= meta * 0.9 - 1e-9) return "y";
+  return "r";
+}
+
+const CORES = {
+  g: { borda: "#1BAF7A", fundo: "#DDF2E8", texto: "#0F6E56" },
+  y: { borda: "#E3B341", fundo: "#FBF0CF", texto: "#8A6A0F" },
+  r: { borda: "#D9534F", fundo: "#FBE4E1", texto: "#A32D2D" },
+  n: { borda: "#D6CFBD", fundo: "#F0EBDD", texto: "#8A8778" },
+};
+
+// ---------------------------------------------------------------------------
+// Os cartões
+//
+// Cada cartão sabe: de onde vem o valor (v), a meta, se menor é melhor, como
+// escrever o valor, e qual lista abre ao tocar (detalhe). `soma` marca os
+// números que crescem com o tamanho do período (faturamento, hora extra,
+// aceites): a meta do mês é dividida pelas noites do período.
+// ---------------------------------------------------------------------------
+const DEPARTAMENTOS = [
+  {
+    chave: "cozinha", nome: "🍔 Cozinha", fonte: "Comercial → Operação · Fichas técnicas",
+    cartoes: [
+      { chave: "tempo_lanche", nome: "Tempo de lanche", premio: true, menor: true, un: "min",
+        v: (d) => d.lanche_pedidos ? Number(d.tempo_lanche) : null,
+        fmt: (v) => `${num(v, 1)} min`,
+        meta: (m) => `média aceito → pronto · meta ${num(m, 0)} min`,
+        extra: (d) => d.sem_pronto ? `sem "pronto" conta como 18 min` : null,
+        detalhe: "tempo_lanche" },
+      { chave: "cmv", nome: "CMV", menor: true, un: "pts",
+        v: (d) => d.receita_com_ficha > 0 ? d.cmv_rs / d.receita_com_ficha * 100 : null,
+        fmt: (v) => `${num(v, 1)}%`,
+        meta: (m) => `custo pela ficha ÷ venda · meta até ${num(m, 0)}%`,
+        extra: (d, m, v) => v != null && v > m && d.receita_com_ficha
+          ? `${num(v - m, 1)} pts acima · ${brlCurto((v - m) / 100 * d.receita_com_ficha)} no período` : null,
+        detalhe: "cmv" },
+      { chave: "sem_pronto", nome: 'Pedidos sem "pronto" no KDS', menor: true, un: "pts",
+        v: (d) => d.lanche_pedidos ? d.sem_pronto / d.lanche_pedidos * 100 : null,
+        fmt: (v) => `${num(v, 0)}%`,
+        meta: (m) => `meta: até ${num(m, 0)}%`,
+        extra: (d) => d.lanche_pedidos ? `${d.sem_pronto} de ${d.lanche_pedidos} pedidos` : null,
+        detalhe: "sem_pronto" },
+      { chave: "sem_ficha", nome: "Venda sem ficha técnica", menor: true, un: "R$",
+        v: (d) => d.noites ? d.receita_sem_ficha / d.noites : null,
+        fmt: (v) => brl(v),
+        meta: (m) => `por noite · meta: até ${brl(m)}`,
+        detalhe: "sem_ficha" },
+    ],
+  },
+  {
+    chave: "entrega", nome: "🛵 Entrega", fonte: "Comercial → Operação · Ritmo da semana",
+    cartoes: [
+      { chave: "entregas_noite", nome: "Entregas por noite", un: "",
+        v: (d) => d.noites ? d.entregas / d.noites : null,
+        fmt: (v) => num(v, 1),
+        meta: (m) => `média · próprio + iFood + Keeta + 99 · meta ${num(m, 0)}`,
+        extra: (d) => `${d.entregas} entregas em ${d.noites} noite(s)`,
+        detalhe: "entregas_noite" },
+      { chave: "tempo_saida", nome: "Tempo até sair para entrega", menor: true, un: "min",
+        v: (d) => d.tempo_saida == null ? null : Number(d.tempo_saida),
+        fmt: (v) => `${num(v, 0)} min`,
+        meta: (m) => `aceito → saiu · meta: até ${num(m, 0)} min`,
+        detalhe: "tempo_saida" },
+      { chave: "tempo_entrega", nome: "Tempo total da entrega", premio: true, menor: true, un: "min",
+        v: (d) => d.tempo_entrega == null ? null : Number(d.tempo_entrega),
+        fmt: (v) => `${num(v, 0)} min`,
+        meta: (m) => `pedido → entregue · meta: até ${num(m, 0)} min`,
+        detalhe: "tempo_entrega" },
+    ],
+  },
+  {
+    chave: "salao", nome: "🍽 Salão e atendimento", fonte: "Checklist · SAC · Google",
+    cartoes: [
+      { chave: "cancelamento", nome: "Cancelamentos", premio: true, menor: true, un: "pts",
+        v: (d) => d.faturamento > 0 ? d.perdido / d.faturamento * 100 : null,
+        fmt: (v) => `${num(v, 2)}%`,
+        meta: (m) => `venda perdida ÷ faturamento · meta até ${num(m, 1)}%`,
+        extra: (d) => `${d.cancelados} pedido(s) · ${brl(d.perdido)}`,
+        detalhe: "cancelamento" },
+      { chave: "google", nome: "Google", premio: true, un: "",
+        v: (d) => d.google?.nota == null ? null : Number(d.google.nota),
+        semDadoSe: (d) => d.google?.nota == null ? "nota do mês: o administrador lança no Prêmio da gerente" : null,
+        fmt: (v) => `${num(v, 1)} ★`,
+        meta: (m) => `nota do mês · meta ${num(m, 1)}`,
+        extra: (d) => `${d.google.avaliacoes || 0} avaliações · ${d.google.sem_resposta || 0} sem resposta`,
+        detalhe: "google" },
+      { chave: "checklist", nome: "Checklists", premio: true, un: "pts",
+        v: (d) => d.checklist_esperado ? d.checklist_feito / d.checklist_esperado * 100 : null,
+        fmt: (v) => `${num(v, 0)}%`,
+        meta: (m) => `abertura e fechamento feitos · meta ${num(m, 0)}%`,
+        extra: (d) => d.checklist_esperado ? `${d.checklist_feito} de ${d.checklist_esperado}` : null,
+        detalhe: "checklist" },
+    ],
+  },
+  {
+    chave: "vendas", nome: "💰 Vendas", fonte: "Financeiro → Vendas",
+    cartoes: [
+      { chave: "faturamento", nome: "Faturamento", soma: true, un: "R$",
+        v: (d) => Number(d.faturamento) || 0,
+        // No mês em andamento, compara a projeção (média por noite × noites
+        // do mês), e não o parcial.
+        comparar: (d, ctx) => ctx.projetar && d.noites ? d.faturamento / d.noites * ctx.noitesTotal : d.faturamento,
+        fmt: (v) => brlCurto(v),
+        meta: (m, d, ctx) => ctx.projetar && d.noites
+          ? `projeção ${brlCurto(d.faturamento / d.noites * ctx.noitesTotal)} · meta ${brlCurto(m)}`
+          : `meta ${brlCurto(m)}`,
+        detalhe: "faturamento" },
+      { chave: "ticket", nome: "Ticket médio", un: "R$",
+        v: (d) => d.pedidos ? d.faturamento / d.pedidos : null,
+        fmt: (v) => brl(v),
+        meta: (m) => `meta ${brl(m)}`,
+        detalhe: "ticket" },
+      { chave: "pedidos_noite", nome: "Pedidos por noite", un: "",
+        v: (d) => d.noites ? d.pedidos / d.noites : null,
+        fmt: (v) => num(v, 0),
+        meta: (m) => `meta ${num(m, 0)}`,
+        detalhe: "pedidos_noite" },
+    ],
+  },
+  {
+    chave: "gente", nome: "👥 Gente", fonte: "Gente e Gestão",
+    cartoes: [
+      { chave: "custo_pessoal", nome: "Custo de pessoal", menor: true, un: "pts",
+        v: (d) => d.faturamento > 0 && d.custo_pessoal_rs > 0 ? d.custo_pessoal_rs / d.faturamento * 100 : null,
+        fmt: (v) => `${num(v, 0)}%`,
+        meta: (m) => `contas de pessoal ÷ venda · meta até ${num(m, 0)}%`,
+        extra: (d) => d.custo_pessoal_rs > 0 ? brl(d.custo_pessoal_rs) : "nenhuma conta de pessoal no período",
+        detalhe: "custo_pessoal" },
+      { chave: "hora_extra", nome: "Hora extra", soma: true, menor: true, un: "h", soSemanaOuMes: true,
+        v: (d) => Number(d.hora_extra_h) || 0,
+        fmt: (v) => `${num(v, 1)} h`,
+        meta: (m) => `previstas nas semanas do período · meta até ${num(m, 0)} h`,
+        extra: (d) => d.hora_extra_sem_aprovacao_h > 0 ? `${num(d.hora_extra_sem_aprovacao_h, 1)} h sem aprovação` : null,
+        extraRuim: true,
+        detalhe: "hora_extra" },
+      { chave: "faltas", nome: "Faltas", semDado: "ainda não medido: a escala do dia não marca falta" },
+    ],
+  },
+  {
+    chave: "compras", nome: "📦 Compras e estoque", fonte: "Supply Chain",
+    cartoes: [
+      { chave: "notas_no_prazo", nome: "Notas lançadas no prazo", un: "pts",
+        v: (d) => d.notas ? d.notas_no_prazo / d.notas * 100 : null,
+        fmt: (v) => `${num(v, 0)}%`,
+        meta: (m) => `lançada até o dia seguinte · meta ${num(m, 0)}%`,
+        extra: (d) => d.notas ? `${d.notas_no_prazo} de ${d.notas} notas` : null,
+        detalhe: "notas_no_prazo" },
+      { chave: "abaixo_minimo", nome: "Itens abaixo do mínimo", menor: true, un: "",
+        // Hoje só 1 insumo tem mínimo cadastrado: com tão pouco, fica cinza.
+        v: (d) => d.insumos_com_minimo >= 5 ? Number(d.abaixo_minimo) : null,
+        fmt: (v) => num(v, 0),
+        meta: (m) => `agora · meta: até ${num(m, 0)}`,
+        semDadoSe: (d) => d.insumos_com_minimo < 5
+          ? `só ${d.insumos_com_minimo} insumo(s) com mínimo cadastrado` : null,
+        detalhe: "abaixo_minimo" },
+      { chave: "contagem", nome: "Contagem de estoque", semDado: "ainda não medido" },
+    ],
+  },
+  {
+    chave: "clientes", nome: "❤️ Clientes", fonte: "CRM · Marketing",
+    cartoes: [
+      { chave: "voltaram", nome: "Clientes que voltaram", un: "pts",
+        v: (d) => d.clientes ? d.voltaram / d.clientes * 100 : null,
+        fmt: (v) => `${num(v, 0)}%`,
+        meta: (m) => `já tinham comprado nos 6 meses antes · meta ${num(m, 0)}%`,
+        extra: (d) => d.clientes ? `${d.voltaram} de ${d.clientes} clientes identificados` : null,
+        detalhe: "voltaram" },
+      { chave: "aceite", nome: "Aceitaram mensagens", soma: true, un: "",
+        v: (d) => Number(d.aceite) || 0,
+        fmt: (v) => `+${num(v, 0)}`,
+        meta: (m) => `novos no período · meta +${num(m, 0)} no mês`,
+        detalhe: "aceite" },
+    ],
+  },
+];
+
+// Como cada lista aparece ao tocar no cartão.
+const DETALHES = {
+  tempo_lanche: {
+    titulo: "Tempo de lanche", descricao: "Pedidos que passaram pela cozinha, do mais demorado para o mais rápido (aceito → pronto no KDS).",
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
+      ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
+    tela: ["desempenho", "Comercial → Tempo de cozinha"] },
+  sem_pronto: {
+    titulo: 'Pedidos sem "pronto"', descricao: "Pedidos que nunca foram marcados como prontos no KDS. Sem essa marca, o tempo de lanche não se mede.",
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`], ["Itens", (l) => l.itens || ""]],
+    tela: ["desempenho", "Comercial → Tempo de cozinha"] },
+  tempo_saida: {
+    titulo: "Tempo até sair para entrega", descricao: "Entregas, da mais demorada para a mais rápida, entre o aceite e a saída do motoboy.",
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
+      ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
+    tela: ["comercial", "Comercial"] },
+  tempo_entrega: {
+    titulo: "Tempo total da entrega", descricao: "Entregas, da mais demorada para a mais rápida, do pedido feito até o pedido fechado.",
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
+      ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
+    tela: ["comercial", "Comercial"] },
+  cmv: {
+    titulo: "CMV", descricao: "Os pratos que mais pesam no custo do período: quanto venderam, quanto custaram pela ficha e o CMV de cada um.",
+    colunas: [["Prato", (l) => l.prato], ["Vendidos", (l) => num(l.vendidos, 0), null, true], ["Venda", (l) => brl(l.venda), null, true],
+      ["Custo", (l) => brl(l.custo), null, true], ["CMV do prato", (l) => (l.cmv == null ? "—" : `${num(l.cmv, 0)}%`), (l, m) => (l.cmv > m ? "ruim" : "bom"), true]],
+    tela: ["financeiro", "Financeiro"] },
+  sem_ficha: {
+    titulo: "Venda sem ficha técnica", descricao: "Itens vendidos que não têm ficha técnica e por isso entram no CMV sem custo.",
+    colunas: [["Item vendido", (l) => l.item], ["Vezes", (l) => num(l.vezes, 0), null, true], ["Venda", (l) => brl(l.venda), null, true]],
+    tela: ["financeiro", "Financeiro"] },
+  faturamento: {
+    titulo: "Faturamento", descricao: "Noite a noite, contra a meta da noite (meta do mês ÷ noites abertas).",
+    colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Pedidos", (l) => l.pedidos, null, true], ["Ticket", (l) => brl(l.ticket), null, true],
+      ["Venda", (l) => brl(l.venda), (l, m) => (l.venda >= m ? "bom" : "ruim"), true]],
+    metaLinha: (metas, ctx) => metas.faturamento / ctx.noitesMes,
+    tela: ["financeiro", "Financeiro → Vendas"] },
+  entregas_noite: {
+    titulo: "Entregas por noite", descricao: "Cada noite do período, por canal.",
+    fonte: "faturamento",
+    colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Próprio", (l) => l.proprio, null, true], ["iFood", (l) => l.ifood, null, true],
+      ["Keeta", (l) => l.keeta, null, true], ["99", (l) => l.food99, null, true], ["Total", (l) => l.entregas, (l, m) => (l.entregas >= m ? "bom" : "ruim"), true]],
+    tela: ["comercial", "Comercial"] },
+  pedidos_noite: {
+    titulo: "Pedidos por noite", descricao: "Cada noite do período: pedidos fechados, ticket e venda.",
+    fonte: "faturamento",
+    colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Pedidos", (l) => l.pedidos, (l, m) => (l.pedidos >= m ? "bom" : "ruim"), true],
+      ["Ticket", (l) => brl(l.ticket), null, true], ["Venda", (l) => brl(l.venda), null, true]],
+    tela: ["comercial", "Comercial"] },
+  ticket: {
+    titulo: "Ticket médio", descricao: "Por canal: mesa, balcão, cardápio próprio e aplicativos.",
+    colunas: [["Canal", (l) => NOME_CANAL[l.canal] || l.canal], ["Pedidos", (l) => l.pedidos, null, true], ["Venda", (l) => brl(l.venda), null, true],
+      ["Ticket", (l) => brl(l.ticket), (l, m) => (l.ticket >= m ? "bom" : "ruim"), true]],
+    tela: ["financeiro", "Financeiro → Vendas"] },
+  cancelamento: {
+    titulo: "Cancelamentos", descricao: "Cada pedido cancelado do período, com o motivo. Teste, duplicado e transferido são internos e não contam como venda perdida.",
+    filtro: { campo: "tipo", opcoes: ["venda perdida", "teste sem explicação", "interno (não conta)"] },
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
+      ["Motivo", (l) => l.motivo], ["Valor", (l) => brl(l.valor), (l) => (l.tipo === "venda perdida" ? "ruim" : null), true]],
+    tela: ["comercial", "Comercial"] },
+  checklist: {
+    titulo: "Checklists", descricao: "Cada checklist de abertura e fechamento: quantas noites foi feito e em quais faltou.",
+    colunas: [["Setor", (l) => `${l.setor} · ${l.etapa}`], ["Feitos", (l) => `${l.feitos} de ${l.esperado}`, (l) => (l.feitos < l.esperado ? "ruim" : "bom"), true],
+      ["Faltou em", (l) => l.faltaram || "—"]],
+    tela: ["checklist", "Checklist Operacional"] },
+  google: {
+    titulo: "Google", descricao: "Nota lançada pelo administrador em cada mês, no Prêmio da gerente.",
+    colunas: [["Mês", (l) => dataCurta(l.mes).slice(3)], ["Nota", (l) => (l.nota == null ? "—" : num(l.nota, 1)), (l, m) => (l.nota >= m ? "bom" : "ruim"), true],
+      ["Avaliações", (l) => l.avaliacoes ?? "—", null, true], ["Sem resposta", (l) => l.sem_resposta ?? 0, (l) => (l.sem_resposta > 0 ? "ruim" : null), true]],
+    tela: ["sac", "SAC"] },
+  custo_pessoal: {
+    titulo: "Custo de pessoal", descricao: "As contas de pessoal do período (folha, diárias, entrega), pela competência.",
+    colunas: [["Conta", (l) => l.conta], ["Competência", (l) => dataCurta(l.data)], ["Situação", (l) => (l.pago ? "paga" : "em aberto"), (l) => (l.pago ? "bom" : null)],
+      ["Valor", (l) => brl(l.valor), null, true]],
+    tela: ["financeiro", "Financeiro → Contas a pagar"] },
+  hora_extra: {
+    titulo: "Hora extra", descricao: "Horas extras previstas por pessoa em cada semana, e se foram aprovadas.",
+    colunas: [["Semana", (l) => dataCurta(l.semana)], ["Pessoa", (l) => l.pessoa], ["Motivo", (l) => l.motivo || "—"],
+      ["Horas", (l) => `${num(l.horas, 1)} h`, (l) => (l.aprovada ? null : "ruim"), true], ["Aprovada", (l) => (l.aprovada ? "sim" : "não"), (l) => (l.aprovada ? "bom" : "ruim"), true]],
+    tela: ["gente", "Gente e Gestão"] },
+  notas_no_prazo: {
+    titulo: "Notas lançadas no prazo", descricao: "Notas do período, das lançadas com mais atraso para as que entraram no dia.",
+    colunas: [["Fornecedor", (l) => l.fornecedor], ["Nota de", (l) => dataCurta(l.nota)], ["Lançada", (l) => dataCurta(l.lancada)],
+      ["Atraso", (l) => (l.dias <= 0 ? "no dia" : `${l.dias} dia(s)`), (l) => (l.dias > 1 ? "ruim" : "bom"), true], ["Valor", (l) => brl(l.valor), null, true]],
+    tela: ["supply", "Supply Chain"] },
+  abaixo_minimo: {
+    titulo: "Itens abaixo do mínimo", descricao: "Insumos com estoque abaixo do mínimo cadastrado, agora.",
+    colunas: [["Insumo", (l) => l.insumo], ["Tem", (l) => `${num(l.tem, 1)} ${l.unidade || ""}`, null, true],
+      ["Mínimo", (l) => `${num(l.minimo, 1)} ${l.unidade || ""}`, null, true], ["Comprar", (l) => `${num(l.comprar, 1)} ${l.unidade || ""}`, () => "ruim", true]],
+    tela: ["supply", "Supply Chain → Estoque"] },
+  voltaram: {
+    titulo: "Clientes que voltaram", descricao: "Quem comprou no período (identificado no CardápioWeb), de quem mais pediu para quem menos. \"Voltou\" = já tinha comprado nos 6 meses anteriores.",
+    filtro: { campo: "voltou", opcoes: [[true, "voltaram"], [false, "primeira vez"]] },
+    colunas: [["Cliente", (l) => l.cliente], ["Pedidos", (l) => l.pedidos, null, true], ["Gasto", (l) => brl(l.gasto), null, true],
+      ["", (l) => (l.voltou ? "voltou" : "novo"), (l) => (l.voltou ? "bom" : null), true]],
+    tela: ["crm", "CRM → Clientes"] },
+  aceite: {
+    titulo: "Aceitaram mensagens", descricao: "Clientes que passaram a aceitar mensagens no período.",
+    colunas: [["Cliente", (l) => l.cliente], ["Quando", (l) => dataCurta(l.quando)], ["Por onde", (l) => l.origem || "—", null, true]],
+    tela: ["crm", "CRM → Clientes"] },
+};
+
+const NOME_CANAL = { portal: "balcão / sistema", catalog: "cardápio próprio", ifood: "iFood", keeta: "Keeta", food99: "99Food" };
+function nomeCanal(c) { return NOME_CANAL[c] || c || ""; }
+
+// Metas que o Placar mostra na aba Metas. As do prêmio têm a régua no
+// Prêmio da gerente; aqui é só a linha do Placar.
+const META_INFO = [
+  ["faturamento", "Faturamento do mês", "R$"], ["ticket", "Ticket médio", "R$"], ["pedidos_noite", "Pedidos por noite", ""],
+  ["cmv", "CMV · máximo", "%"], ["sem_pronto", 'Pedidos sem "pronto" · máximo', "%"], ["sem_ficha", "Venda sem ficha por noite · máximo", "R$"],
+  ["tempo_lanche", "Tempo de lanche · máximo", "min"], ["entregas_noite", "Entregas por noite", ""], ["tempo_saida", "Tempo até sair · máximo", "min"],
+  ["tempo_entrega", "Tempo total da entrega · máximo", "min"], ["cancelamento", "Cancelamentos · máximo", "%"], ["google", "Nota do Google", "★"],
+  ["checklist", "Checklists feitos", "%"], ["custo_pessoal", "Custo de pessoal · máximo", "%"], ["hora_extra", "Hora extra no mês · máximo", "h"],
+  ["notas_no_prazo", "Notas lançadas no prazo", "%"], ["abaixo_minimo", "Itens abaixo do mínimo · máximo", ""],
+  ["voltaram", "Clientes que voltaram", "%"], ["aceite", "Aceites de mensagem no mês", ""],
+];
+
+// ---------------------------------------------------------------------------
+// Tela
+// ---------------------------------------------------------------------------
+const ABAS = [["placar", "Placar"], ["premio", "Prêmio da gerente"], ["metas", "Metas"], ["como", "Como funciona"]];
+const ABAS_DO_PREMIO = ["mes", "historico", "regras"];
+
+export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subInicial, onAba }) {
+  // Link antigo do Painel da gerente (#gerente/historico) abre o Prêmio.
+  const abaDoLink = ABAS_DO_PREMIO.includes(abaInicial) ? "premio" : abaInicial;
+  const [aba, setAbaInterna] = useState(ABAS.some(([k]) => k === abaDoLink) ? abaDoLink : "placar");
+  const subDoPremio = ABAS_DO_PREMIO.includes(abaInicial) ? abaInicial : subInicial;
+  const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a === "placar" ? null : a); };
+
+  if (aba === "premio") {
+    return (
+      <PainelGerente
+        perfil={perfil}
+        abaInicial={subDoPremio}
+        onAba={(a) => onAba && onAba("premio", a)}
+        onVoltar={() => setAba("placar")}
+      />
+    );
+  }
+
+  return (
+    <div style={pageStyle}>
+      <div className="app-shell">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <button onClick={onVoltar} style={iconBtn} aria-label="Voltar"><ChevronLeft size={18} /></button>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 17, color: "#22231F" }}>Placar</div>
+            <div style={{ fontSize: 12, color: "#8A8778" }}>Metas e desempenho de cada departamento</div>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 7, marginBottom: 16, flexWrap: "wrap" }}>
+          {ABAS.map(([k, l]) => (
+            <button key={k} onClick={() => setAba(k)} style={pilula(aba === k)}>
+              {l}{k === "premio" ? " 🔒" : ""}
+            </button>
+          ))}
+        </div>
+
+        {aba === "placar" && <AbaPlacar perfil={perfil} permissoes={permissoes} />}
+        {aba === "metas" && <AbaMetas perfil={perfil} />}
+        {aba === "como" && <ComoFunciona />}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Aba Placar
+// ---------------------------------------------------------------------------
+function AbaPlacar({ perfil, permissoes }) {
+  const [modo, setModo] = useState("mes");
+  const [ancora, setAncora] = useState(ultimaNoiteFechada());
+  const [dados, setDados] = useState(null);
+  const [anterior, setAnterior] = useState(null);
+  const [erro, setErro] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [aberto, setAberto] = useState(null); // cartão com a lista aberta
+
+  const periodo = useMemo(() => periodoDe(modo, ancora), [modo, ancora]);
+  const periodoAnterior = useMemo(() => periodoDe(modo, andar(modo, ancora, -1)), [modo, ancora]);
+
+  const carregar = useCallback(async () => {
+    setCarregando(true);
+    setErro(null);
+    const [atual, ant] = await Promise.all([
+      supabase.rpc("placar_resumo", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
+      supabase.rpc("placar_resumo", { p_inicio: periodoAnterior.inicio, p_fim: periodoAnterior.fim }),
+    ]);
+    if (atual.error) {
+      setErro(/placar_resumo/.test(atual.error.message || "")
+        ? "Falta rodar a migração 250 no Supabase (SQL Editor)."
+        : atual.error.message);
+      setDados(null);
+    } else {
+      setDados(atual.data);
+      setAnterior(ant.error ? null : ant.data);
+    }
+    setCarregando(false);
+  }, [periodo, periodoAnterior]);
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  // Contexto do período, para as metas que crescem com o tamanho dele.
+  const ctx = useMemo(() => {
+    const mes = periodoDe("mes", periodo.inicio);
+    const noitesMes = noitesAbertas(mes.inicio, mes.fim);
+    const noitesPeriodo = noitesAbertas(periodo.inicio, periodo.fim);
+    const emAndamento = periodo.fim > ultimaNoiteFechada();
+    return {
+      noitesMes, noitesTotal: noitesPeriodo,
+      fator: noitesMes ? noitesPeriodo / noitesMes : 1,
+      projetar: emAndamento && modo !== "noite",
+      modo,
+    };
+  }, [periodo, modo]);
+
+  const cartoes = useMemo(() => {
+    if (!dados) return [];
+    const metas = dados.metas || {};
+    return DEPARTAMENTOS.map((dep) => ({
+      ...dep,
+      cartoes: dep.cartoes.map((c) => avaliar(c, dados, anterior, metas, ctx)),
+    }));
+  }, [dados, anterior, ctx]);
+
+  const contagem = useMemo(() => {
+    const t = { g: 0, y: 0, r: 0, n: 0 };
+    cartoes.forEach((d) => d.cartoes.forEach((c) => { t[c.cor] += 1; }));
+    return t;
+  }, [cartoes]);
+
+  const vermelhos = cartoes.flatMap((d) => d.cartoes.filter((c) => c.cor === "r"));
+  const total = contagem.g + contagem.y + contagem.r + contagem.n;
+  const podeAvancar = periodoDe(modo, andar(modo, ancora, 1)).inicio <= ultimaNoiteFechada();
+
+  return (
+    <>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 10, overflow: "hidden" }}>
+          {[["noite", "Noite"], ["semana", "Semana"], ["mes", "Mês"]].map(([k, l]) => (
+            <button key={k} onClick={() => setModo(k)} style={{
+              border: "none", padding: "7px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              background: modo === k ? "#F0EBDD" : "transparent", color: modo === k ? "#22231F" : "#5F5E5A",
+            }}>{l}</button>
+          ))}
+        </div>
+        <button onClick={() => setAncora(andar(modo, ancora, -1))} style={iconBtn} aria-label="Anterior"><ChevronLeft size={16} /></button>
+        <div style={{ fontSize: 13.5, color: "#22231F" }}>
+          <b>{nomePeriodo(modo, periodo)}</b>
+          {dados && modo !== "noite" && (
+            <span style={{ color: "#8A8778" }}> · {dados.noites} de {ctx.noitesTotal} noites</span>
+          )}
+        </div>
+        <button onClick={() => podeAvancar && setAncora(andar(modo, ancora, 1))} disabled={!podeAvancar}
+          style={{ ...iconBtn, opacity: podeAvancar ? 1 : 0.35 }} aria-label="Próximo"><ChevronRight size={16} /></button>
+      </div>
+
+      {carregando && (
+        <div style={{ ...cardStyle, display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13 }}>
+          <Loader2 size={16} className="spin" /> Juntando os números…
+        </div>
+      )}
+      {!carregando && erro && <div style={avisoBloqueio}><AlertTriangle size={16} /> {erro}</div>}
+
+      {!carregando && dados && !dados.apurado_ate && (
+        <div style={avisoBloqueio}><AlertTriangle size={16} /> Esta noite ainda não fechou: os números entram depois das 05:30.</div>
+      )}
+
+      {!carregando && dados && dados.apurado_ate && (
+        <>
+          <div style={{ ...cardStyle, padding: "16px 18px", display: "flex", gap: 20, alignItems: "center", flexWrap: "wrap", marginBottom: 18, borderRadius: 14 }}>
+            <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: -1 }}>
+              {contagem.g} <span style={{ fontSize: 15, color: "#8A8778", fontWeight: 600 }}>de {total} na meta</span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Etiqueta cor="g">{contagem.g} na meta</Etiqueta>
+              <Etiqueta cor="y">{contagem.y} perto</Etiqueta>
+              <Etiqueta cor="r">{contagem.r} abaixo</Etiqueta>
+              {contagem.n > 0 && <Etiqueta cor="n">{contagem.n} sem dado</Etiqueta>}
+            </div>
+            <div style={{ fontSize: 13, color: "#5F5E5A", flex: 1, minWidth: 240, lineHeight: 1.5 }}>
+              {vermelhos.length > 0 ? (
+                <>O que mais pesa agora: {vermelhos.slice(0, 3).map((c, i) => (
+                  <span key={c.chave}>{i > 0 ? (i === Math.min(vermelhos.length, 3) - 1 ? " e " : ", ") : ""}<b>{c.nome} em {c.texto}</b></span>
+                ))}. </>
+              ) : <>Nenhum número longe da meta. </>}
+              Toque em qualquer cartão para ver os itens que deram aquele resultado.
+            </div>
+          </div>
+
+          {cartoes.map((dep) => (
+            <div key={dep.chave} style={{ marginBottom: 18 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10, margin: "0 2px 8px", flexWrap: "wrap" }}>
+                <b style={{ fontSize: 15 }}>{dep.nome}</b>
+                <span style={{ fontSize: 12, color: "#8A8778" }}>{dep.fonte}</span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+                {dep.cartoes.map((c) => <Cartao key={c.chave} c={c} onAbrir={() => c.detalhe && setAberto(c)} />)}
+              </div>
+            </div>
+          ))}
+
+          <div style={{ fontSize: 12, color: "#8A8778", lineHeight: 1.5, marginTop: 6 }}>
+            Apurado até a noite de {noiteCurta(dados.apurado_ate)}. A noite de hoje entra amanhã, depois das 05:30.
+          </div>
+        </>
+      )}
+
+      {aberto && (
+        <Detalhe
+          cartao={aberto}
+          periodo={periodo}
+          nomePeriodo={nomePeriodo(modo, periodo)}
+          metas={dados?.metas || {}}
+          ctx={ctx}
+          perfil={perfil}
+          permissoes={permissoes}
+          onFechar={() => setAberto(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function avaliar(c, d, ant, metas, ctx) {
+  if (c.semDado) return { ...c, cor: "n", texto: "—", linhaMeta: c.semDado };
+  if (c.soSemanaOuMes && ctx.modo === "noite") {
+    return { ...c, cor: "n", texto: "—", linhaMeta: "só na semana ou no mês", detalhe: null };
+  }
+  const semDado = c.semDadoSe ? c.semDadoSe(d) : null;
+  const v = c.v(d);
+  if (semDado || v == null || Number.isNaN(v)) {
+    return { ...c, cor: "n", texto: "—", linhaMeta: semDado || "sem dado no período" };
+  }
+  // Meta do mês × noites do período ÷ noites do mês, nos números que somam.
+  let meta = metas[c.chave] == null ? null : Number(metas[c.chave]);
+  if (meta != null && c.soma) meta *= ctx.fator;
+  const comparar = c.comparar ? c.comparar(d, ctx) : v;
+  const cor = corDe(comparar, meta, c.menor);
+
+  // Comparação com o período anterior (quando dá para comparar).
+  let tendencia = null;
+  if (ant && ant.apurado_ate && !c.soma) {
+    const va = c.v(ant);
+    if (va != null && !Number.isNaN(va)) {
+      const dif = v - va;
+      if (Math.abs(dif) > 1e-9) {
+        const melhor = c.menor ? dif < 0 : dif > 0;
+        const txt = c.un === "pts" ? `${num(Math.abs(dif), 1)} pts`
+          : c.un === "R$" ? brl(Math.abs(dif))
+          : c.un === "min" ? `${num(Math.abs(dif), 1)} min`
+          : num(Math.abs(dif), 1);
+        tendencia = { texto: `${dif > 0 ? "▲" : "▼"} ${txt} vs período anterior`, melhor };
+      }
+    }
+  }
+
+  const extra = c.extra ? c.extra(d, meta, v) : null;
+  return {
+    ...c, valor: v, meta, cor, texto: c.fmt(v),
+    linhaMeta: meta == null ? "" : c.meta(meta, d, ctx),
+    extra, tendencia,
+    barra: meta ? Math.max(4, Math.min(100, c.menor ? (meta / Math.max(comparar, 1e-9)) * 100 : (comparar / meta) * 100)) : null,
+  };
+}
+
+function Etiqueta({ cor, children }) {
+  return (
+    <span style={{ fontSize: 12, fontWeight: 700, padding: "5px 11px", borderRadius: 99, background: CORES[cor].fundo, color: CORES[cor].texto }}>
+      {children}
+    </span>
+  );
+}
+
+function Cartao({ c, onAbrir }) {
+  const cor = CORES[c.cor];
+  const clicavel = !!c.detalhe;
+  return (
+    <div onClick={onAbrir} role={clicavel ? "button" : undefined} tabIndex={clicavel ? 0 : undefined}
+      onKeyDown={(e) => { if (clicavel && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onAbrir(); } }}
+      style={{
+        background: "#FFFFFF", border: "1px solid #E8E2D2", borderLeft: `5px solid ${cor.borda}`, borderRadius: 12,
+        padding: "12px 14px", cursor: clicavel ? "pointer" : "default", minWidth: 0,
+      }}>
+      <div style={{ fontSize: 11.5, color: "#8A8778", fontWeight: 600, display: "flex", justifyContent: "space-between", gap: 6 }}>
+        <span>{c.nome}</span>
+        {c.premio && <span style={{ fontSize: 10.5, fontWeight: 700, color: "#6B2FBF", background: "#F1E9FB", padding: "1px 6px", borderRadius: 5 }}>prêmio</span>}
+      </div>
+      <div style={{ fontSize: 24, fontWeight: 800, margin: "4px 0 2px", letterSpacing: -0.5 }}>{c.texto}</div>
+      <div style={{ fontSize: 11.5, color: "#5F5E5A" }}>{c.linhaMeta}</div>
+      {c.barra != null && (
+        <div style={{ height: 6, borderRadius: 9, background: "#F0EBDD", marginTop: 8, overflow: "hidden" }}>
+          <div style={{ height: "100%", width: `${c.barra}%`, background: cor.borda, borderRadius: 9 }} />
+        </div>
+      )}
+      {c.extra && <div style={{ fontSize: 11.5, marginTop: 6, color: c.extraRuim ? "#A32D2D" : "#5F5E5A" }}>{c.extra}</div>}
+      {c.tendencia && (
+        <div style={{ fontSize: 11.5, marginTop: 4, color: c.tendencia.melhor ? "#0F6E56" : "#A32D2D" }}>{c.tendencia.texto}</div>
+      )}
+      {clicavel && <div style={{ fontSize: 11, color: "#8A6A0F", fontWeight: 600, marginTop: 6 }}>ver os itens ›</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A lista que abre ao tocar no cartão
+// ---------------------------------------------------------------------------
+function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, permissoes, onFechar }) {
+  const def = DETALHES[cartao.detalhe];
+  const [linhas, setLinhas] = useState(null);
+  const [erro, setErro] = useState(null);
+  const [filtro, setFiltro] = useState(null);
+
+  useEffect(() => {
+    let vivo = true;
+    setLinhas(null); setErro(null); setFiltro(null);
+    supabase.rpc("placar_detalhe", { p_chave: def.fonte || cartao.detalhe, p_inicio: periodo.inicio, p_fim: periodo.fim })
+      .then(({ data, error }) => {
+        if (!vivo) return;
+        if (error) setErro(error.message); else setLinhas(Array.isArray(data) ? data : []);
+      });
+    return () => { vivo = false; };
+  }, [cartao.detalhe, def.fonte, periodo.inicio, periodo.fim]);
+
+  useEffect(() => {
+    const esc = (e) => { if (e.key === "Escape") onFechar(); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onFechar]);
+
+  // Meta que cada linha usa para pintar de verde ou vermelho.
+  const metaLinha = def.metaLinha ? def.metaLinha(metas, ctx) : Number(metas[cartao.chave]);
+
+  const opcoes = def.filtro
+    ? def.filtro.opcoes.map((o) => (Array.isArray(o) ? o : [o, o]))
+    : [];
+  const visiveis = (linhas || []).filter((l) => filtro == null || l[def.filtro.campo] === filtro);
+
+  const [telaChave, telaNome] = def.tela || [];
+  const podeAbrirTela = telaChave && (perfil?.is_admin || podeVer(permissoes, telaChave));
+
+  function baixar() {
+    const cab = def.colunas.map(([n]) => n || "");
+    const corpo = visiveis.map((l) => def.colunas.map(([, f]) => String(f(l) ?? "")));
+    const csv = [cab, ...corpo].map((r) => r.map((x) => `"${x.replace(/"/g, '""')}"`).join(";")).join("\n");
+    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `placar_${cartao.chave}_${periodo.inicio}_${periodo.fim}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  return (
+    <div onClick={(e) => { if (e.target === e.currentTarget) onFechar(); }} style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", display: "flex", alignItems: "flex-start",
+      justifyContent: "center", padding: "40px 12px", overflow: "auto", zIndex: 50,
+    }}>
+      <div style={{ background: "#FFFFFF", borderRadius: 16, maxWidth: 680, width: "100%", padding: "18px 20px", boxSizing: "border-box" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+          <div style={{ fontSize: 17, fontWeight: 800 }}>{def.titulo} · {cartao.texto}</div>
+          <button onClick={onFechar} style={{ ...iconBtn, border: "none" }} aria-label="Fechar"><X size={18} /></button>
+        </div>
+        <div style={{ fontSize: 12.5, color: "#5F5E5A", margin: "4px 0 12px", lineHeight: 1.5 }}>
+          {rotulo}. {def.descricao}
+        </div>
+
+        {opcoes.length > 0 && linhas && (
+          <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+            <button onClick={() => setFiltro(null)} style={chip(filtro == null)}>Todos ({linhas.length})</button>
+            {opcoes.map(([valor, nome]) => (
+              <button key={String(valor)} onClick={() => setFiltro(valor)} style={chip(filtro === valor)}>
+                {nome} ({linhas.filter((l) => l[def.filtro.campo] === valor).length})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {!linhas && !erro && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13, padding: "12px 0" }}>
+            <Loader2 size={16} className="spin" /> Buscando os itens…
+          </div>
+        )}
+        {erro && <div style={avisoBloqueio}><AlertTriangle size={16} /> {erro}</div>}
+
+        {linhas && visiveis.length === 0 && (
+          <div style={{ fontSize: 13, color: "#8A8778", padding: "12px 0" }}>Nenhum item neste período.</div>
+        )}
+
+        {linhas && visiveis.length > 0 && (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+              <thead>
+                <tr>
+                  {def.colunas.map(([nome, , , direita], i) => (
+                    <th key={i} style={{ textAlign: direita ? "right" : "left", fontSize: 11, color: "#8A8778", fontWeight: 600, padding: "6px", borderBottom: "1px solid #E8E2D2", whiteSpace: "nowrap" }}>{nome}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visiveis.map((l, i) => (
+                  <tr key={i}>
+                    {def.colunas.map(([, f, tom, direita], j) => {
+                      const t = tom ? tom(l, metaLinha) : null;
+                      return (
+                        <td key={j} style={{
+                          padding: "8px 6px", borderBottom: "1px solid #F0EBDD", textAlign: direita ? "right" : "left",
+                          whiteSpace: direita ? "nowrap" : "normal",
+                          color: t === "ruim" ? "#A32D2D" : t === "bom" ? "#0F6E56" : "#22231F",
+                          fontWeight: t ? 700 : 400,
+                        }}>{f(l)}</td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 12, color: "#8A8778", gap: 10, flexWrap: "wrap" }}>
+          <span>{linhas ? `${visiveis.length} item(ns)${linhas.length >= 60 ? " · mostrando os 60 primeiros" : ""}` : ""}</span>
+          <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {linhas && visiveis.length > 0 && (
+              <button onClick={baixar} style={botao2}><Download size={13} style={{ verticalAlign: -2 }} /> Baixar planilha</button>
+            )}
+            {podeAbrirTela && (
+              <button onClick={() => { window.location.hash = telaChave; }} style={botao1}>Abrir {telaNome} ›</button>
+            )}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Aba Metas
+// ---------------------------------------------------------------------------
+function AbaMetas({ perfil }) {
+  const isAdmin = !!perfil?.is_admin;
+  const [metas, setMetas] = useState(null);
+  const [form, setForm] = useState({});
+  const [erro, setErro] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [aviso, setAviso] = useState(null);
+
+  const carregar = useCallback(async () => {
+    // Período de uma noite: só para ler as metas que valem agora.
+    const { data, error } = await supabase.rpc("placar_resumo", { p_inicio: noiteDeHoje(), p_fim: noiteDeHoje() });
+    if (error) { setErro(/placar_resumo/.test(error.message || "") ? "Falta rodar a migração 250 no Supabase (SQL Editor)." : error.message); return; }
+    const m = data?.metas || {};
+    setMetas(m);
+    setForm(Object.fromEntries(Object.entries(m).map(([k, v]) => [k, String(v).replace(".", ",")])));
+  }, []);
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  async function salvar() {
+    setSalvando(true); setErro(null); setAviso(null);
+    let mudou = 0;
+    for (const [chave] of META_INFO) {
+      // "1.500,50" e "4,7" viram número; "4.7" (com ponto) também vale.
+      const bruto = String(form[chave] ?? "").trim();
+      const texto = bruto.includes(",") ? bruto.replace(/\./g, "").replace(",", ".") : bruto;
+      const valor = Number(texto);
+      if (texto === "" || Number.isNaN(valor)) { setErro("Confira os números: tem meta vazia ou inválida."); setSalvando(false); return; }
+      if (Number(metas[chave]) === valor) continue;
+      const { error } = await supabase.rpc("placar_salvar_meta", { p_chave: chave, p_valor: valor });
+      if (error) { setErro(error.message); setSalvando(false); return; }
+      mudou += 1;
+    }
+    setSalvando(false);
+    setAviso(mudou ? `${mudou} meta(s) salva(s). Valem a partir deste mês.` : "Nada mudou.");
+    carregar();
+  }
+
+  if (erro && !metas) return <div style={avisoBloqueio}><AlertTriangle size={16} /> {erro}</div>;
+  if (!metas) {
+    return (
+      <div style={{ ...cardStyle, display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13 }}>
+        <Loader2 size={16} className="spin" /> Carregando as metas…
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div style={{ ...cardStyle, padding: "6px 14px" }}>
+        {META_INFO.map(([chave, nome, un]) => (
+          <div key={chave} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F0EBDD", fontSize: 13, gap: 10 }}>
+            <span>{nome}</span>
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {isAdmin ? (
+                <input value={form[chave] ?? ""} inputMode="decimal"
+                  onChange={(e) => setForm((f) => ({ ...f, [chave]: e.target.value }))}
+                  style={{ width: 96, border: "1px solid #E8E2D2", borderRadius: 8, padding: "6px 8px", fontSize: 13, textAlign: "right", fontFamily: "inherit" }} />
+              ) : (
+                <b>{num(metas[chave], Number(metas[chave]) % 1 ? 1 : 0)}</b>
+              )}
+              <span style={{ color: "#8A8778", fontSize: 11.5, width: 28 }}>{un}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+      {isAdmin && (
+        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
+          <button onClick={salvar} disabled={salvando} style={{ ...botao1, opacity: salvando ? 0.6 : 1 }}>
+            {salvando ? "Salvando…" : "Salvar metas"}
+          </button>
+          {aviso && <span style={{ fontSize: 12.5, color: "#0F6E56" }}>{aviso}</span>}
+          {erro && <span style={{ fontSize: 12.5, color: "#A32D2D" }}>{erro}</span>}
+        </div>
+      )}
+      <div style={notaStyle}>
+        {isAdmin ? "Só o administrador muda as metas." : "As metas são definidas pelo administrador."} Cada mês guarda as metas que valiam
+        nele: mudar hoje vale deste mês em diante e não reescreve o placar dos meses passados.
+        As metas de tempo de lanche, tempo de entrega, cancelamentos, Google e checklists aqui são só a linha do Placar;
+        o prêmio da gerente usa a régua dele, na aba Prêmio da gerente.
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Como funciona
+// ---------------------------------------------------------------------------
+function ComoFunciona() {
+  return (
+    <div style={{ ...cardStyle, fontSize: 13, color: "#3D3B35", lineHeight: 1.6 }}>
+      <p style={{ marginTop: 0 }}><b>O que é.</b> O Placar junta, numa tela só, os números de cada departamento contra uma meta: cozinha, entrega, salão, vendas, gente, compras e clientes.</p>
+      <p><b>As cores.</b> Verde: na meta. Amarelo: perto, até 10% fora. Vermelho: longe da meta. Cinza: ainda não medido.</p>
+      <p><b>O período.</b> Noite, semana (terça a domingo) ou mês. A noite vai das 17h às 04h e conta pelo dia em que abriu. A noite de hoje entra amanhã, depois que o robô baixa as vendas às 05:30.</p>
+      <p><b>Metas que somam.</b> Faturamento, hora extra e aceites de mensagem crescem com o período: numa semana, a meta é a do mês dividida pelas noites. No mês em andamento, o faturamento compara a projeção (média por noite × noites do mês).</p>
+      <p><b>Tocar no cartão.</b> Abre a lista do que deu aquele número, do pior para o melhor, com a planilha para baixar e o atalho para a tela de origem.</p>
+      <p><b>Tempo de lanche.</b> Média do aceito até o pronto no KDS. Pedido sem "pronto" entra como 18 min, igual ao prêmio: não vale a pena deixar de marcar.</p>
+      <p><b>Clientes que voltaram.</b> Dos clientes identificados no CardápioWeb que compraram no período, quantos já tinham comprado nos 6 meses antes.</p>
+      <p style={{ marginBottom: 0 }}><b>O prêmio.</b> A etiqueta <span style={{ fontSize: 10.5, fontWeight: 700, color: "#6B2FBF", background: "#F1E9FB", padding: "1px 6px", borderRadius: 5 }}>prêmio</span> marca os números que pagam a gerente. O cálculo do prêmio continua na aba Prêmio da gerente, com as réguas dele.</p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Estilos
+// ---------------------------------------------------------------------------
+const pageStyle = {
+  fontFamily: "'Inter', system-ui, sans-serif", background: "#F6F1E7", padding: 20,
+  minHeight: "100vh", boxSizing: "border-box", color: "#22231F",
+};
+const cardStyle = { background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 12, padding: 14, minWidth: 0 };
+const iconBtn = {
+  width: 34, height: 34, borderRadius: 8, border: "1px solid #E8E2D2", background: "#FFFFFF",
+  display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#22231F", flexShrink: 0,
+};
+const avisoBloqueio = {
+  display: "flex", alignItems: "center", gap: 8, background: "#FBF3D9",
+  border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13,
+};
+const notaStyle = {
+  background: "#FFFDF6", border: "1px dashed #D6CFBD", borderRadius: 12, padding: "12px 14px",
+  fontSize: 12.5, color: "#5F5E5A", lineHeight: 1.55, marginTop: 16,
+};
+const botao1 = {
+  background: "#22231F", color: "#FFFFFF", border: "none", borderRadius: 9, padding: "8px 13px",
+  fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+};
+const botao2 = {
+  background: "#F6F1E7", color: "#22231F", border: "none", borderRadius: 9, padding: "8px 13px",
+  fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+};
+function pilula(on) {
+  return {
+    border: "1px solid " + (on ? "#22231F" : "#E8E2D2"),
+    background: on ? "#22231F" : "#FFFFFF",
+    color: on ? "#F3EFE3" : "#55534A",
+    borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+  };
+}
+function chip(on) {
+  return {
+    fontSize: 11.5, padding: "4px 10px", borderRadius: 99, border: "none", cursor: "pointer", fontFamily: "inherit",
+    background: on ? "#22231F" : "#F6F1E7", color: on ? "#FFFFFF" : "#5F5E5A", fontWeight: 700,
+  };
+}
