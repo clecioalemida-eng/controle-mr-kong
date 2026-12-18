@@ -1,14 +1,18 @@
 // ===== Aplicativos.jsx =====
 // Financeiro → Aplicativos: quanto Keeta, iFood e 99Food tiram de cada
-// venda. Os números vêm do resumo de fatura de cada portal, copiado aqui
-// uma vez por semana (tabela faturas_aplicativos, migração 247).
+// venda. Tudo sai do CardápioWeb, pedido por pedido (migração 249):
 //
-// A fatura dá o PERCENTUAL: comissão ÷ vendas vai para o DRE em 2.3, e
-// (promoções + outros) ÷ vendas vai para 2.4, aplicados sobre as vendas
-// do CardápioWeb (função aplicativos_mes). Dia sem fatura usa o
-// percentual da fatura mais próxima e aparece como estimativa.
+//   comissão  = % de cada aplicativo × itens vendidos     -> DRE 2.3
+//   promoção  = desconto bancado pela loja                 -> DRE 2.4
+//   receita   = preço cheio que é da loja                  -> DRE 1.3
+//               (sem a entrega que fica com o app, e com o desconto
+//               que o próprio app banca, porque ele paga à loja)
+//
+// O % da comissão fica na tabela aplicativos_comissao e muda aqui no
+// cartão. As faturas dos portais são opcionais: servem para conferir se o
+// % do painel continua batendo com o que o aplicativo cobra de verdade.
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { AlertTriangle, Check, Loader2, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 
 function brl(v) { return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
@@ -25,7 +29,7 @@ function nomeMes(m) { const [a, mm] = m.split("-"); return `${MESES[Number(mm) -
 
 // Aceita "2.154,10", "2154,10", "2154.10" e "-64,98".
 function lerValor(txt) {
-  let s = String(txt ?? "").trim().replace(/\s|R\$/g, "");
+  let s = String(txt ?? "").trim().replace(/\s|R\$|%/g, "");
   if (!s) return 0;
   if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
   const n = Number(s);
@@ -76,6 +80,9 @@ const COR_COMISSAO = "#A32D2D";
 const COR_PROMO = "#E39B3A";
 const COR_OUTROS = "#8A8778";
 
+// Diferença (em pontos percentuais) entre fatura e painel que vira aviso.
+const TOLERANCIA_PP = 2;
+
 const VAZIO = { id: null, aplicativo: "keeta", inicio: "", fim: "", vendas: "", comissao: "", promocoes: "", outros: "", recebido_offline: "", repasse: "", observacao: "" };
 
 export default function Aplicativos() {
@@ -100,8 +107,13 @@ export default function Aplicativos() {
     const e = r1.error || r2.error;
     if (e) {
       setErro(/does not exist|schema cache|Could not find/i.test(e.message || "")
-        ? "Falta rodar a migração 247 no banco."
+        ? "Falta rodar a migração 249 no banco."
         : e.message);
+      return;
+    }
+    // A função da 247 devolvia outras colunas. Sem "itens", a 249 não rodou.
+    if ((r1.data || []).length && !("itens" in r1.data[0])) {
+      setErro("Falta rodar a migração 249 no banco.");
       return;
     }
     setResumo(r1.data || []);
@@ -110,15 +122,24 @@ export default function Aplicativos() {
 
   useEffect(() => { carregar(); }, [carregar]);
 
+  const salvarComissao = async (aplicativo, percentual) => {
+    const { error } = await supabase.from("aplicativos_comissao")
+      .upsert({ aplicativo, percentual, atualizado_em: new Date().toISOString() }, { onConflict: "aplicativo" });
+    if (error) return error.message;
+    carregar();
+    return null;
+  };
+
   // ---- números do topo ------------------------------------------------
   const total = useMemo(() => {
-    const vendido = resumo.reduce((s, a) => s + Number(a.vendas_cw || 0), 0);
-    const custo = resumo.reduce((s, a) => s + Number(a.ded_comissao || 0) + Number(a.ded_promocoes || 0), 0);
+    const vendido = resumo.reduce((s, a) => s + Number(a.itens || 0), 0);
+    const custo = resumo.reduce((s, a) => s + Number(a.ded_comissao || 0) + Number(a.desconto_loja || 0), 0);
+    const receitaApps = resumo.reduce((s, a) => s + Number(a.receita || 0), 0);
     const receita = Number(resumo[0]?.receita_total || 0);
     return {
       vendido, custo,
       media: vendido > 0 ? (custo / vendido) * 100 : 0,
-      peso: receita > 0 ? (vendido / receita) * 100 : 0,
+      peso: receita > 0 ? (receitaApps / receita) * 100 : 0,
       pesoCusto: receita > 0 ? (custo / receita) * 100 : 0,
     };
   }, [resumo]);
@@ -191,7 +212,7 @@ export default function Aplicativos() {
   };
 
   const apagar = async () => {
-    if (!window.confirm("Apagar esta fatura? O DRE volta a estimar esses dias.")) return;
+    if (!window.confirm("Apagar esta fatura? Ela só servia para conferir; o DRE não muda.")) return;
     setSalvando(true);
     const { error } = await supabase.from("faturas_aplicativos").delete().eq("id", form.id);
     setSalvando(false);
@@ -205,7 +226,6 @@ export default function Aplicativos() {
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
         <input type="month" value={mes} onChange={(e) => e.target.value && setMes(e.target.value)} style={inputStyle} />
-        <button onClick={abrirNova} style={btnPrimario}><Plus size={14} /> Lançar fatura</button>
       </div>
 
       {erro && (
@@ -221,7 +241,7 @@ export default function Aplicativos() {
           {/* Topo: o mês inteiro */}
           <div style={{ ...cardStyle, marginBottom: 10 }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12 }}>
-              <Numero rotulo="Vendido nos aplicativos" valor={brlCurto(total.vendido)} />
+              <Numero rotulo="Itens vendidos nos aplicativos" valor={brlCurto(total.vendido)} />
               <Numero rotulo="Ficou com os aplicativos" valor={brlCurto(total.custo)} cor={COR_COMISSAO} />
               <Numero rotulo="Média que eles tiram" valor={pct(total.media)} />
               <Numero rotulo="Peso no faturamento" valor={`${pct(total.peso)} das vendas`}
@@ -230,15 +250,24 @@ export default function Aplicativos() {
           </div>
 
           {/* Um cartão por aplicativo */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginBottom: 22 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginBottom: 8 }}>
             {ORDEM.map((k) => {
               const a = resumo.find((x) => x.aplicativo === k);
-              return <CartaoApp key={k} chave={k} a={a} />;
+              return <CartaoApp key={k} chave={k} a={a} onSalvarComissao={salvarComissao} />;
             })}
           </div>
+          <div style={{ fontSize: 11, color: "#8A8778", marginBottom: 22, lineHeight: 1.5 }}>
+            Tudo sai do CardápioWeb, sem lançar nada. A comissão é o % do contrato de cada aplicativo sobre os itens
+            (toque no lápis para mudar). A promoção é só o desconto que <b>você</b> bancou; o que o aplicativo bancou não
+            entra. No DRE: comissão em <b>2.3</b>, promoção em <b>2.4</b>, vendas pelo preço cheio em <b>1.3</b>.
+            Os preços nos aplicativos são mais altos que no cardápio próprio, então parte desse custo já está no preço.
+          </div>
 
-          {/* Faturas */}
-          <div style={sectionLabel}>Faturas lançadas</div>
+          {/* Faturas: só para conferir */}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+            <div style={{ ...sectionLabel, marginBottom: 0 }}>Faturas para conferir (opcional)</div>
+            <button onClick={abrirNova} style={btnSecundario}><Plus size={14} style={{ verticalAlign: -2 }} /> Lançar fatura</button>
+          </div>
           <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
             {["todas", ...ORDEM].map((k) => (
               <button key={k} onClick={() => setFiltro(k)} style={{ ...chip, ...(filtro === k ? chipAtivo : {}) }}>
@@ -249,7 +278,8 @@ export default function Aplicativos() {
           <div style={{ ...cardStyle, padding: 0, overflowX: "auto" }}>
             {faturasVisiveis.length === 0 ? (
               <div style={{ padding: 14, fontSize: 12.5, color: "#8A8778" }}>
-                Nenhuma fatura lançada ainda. Toque em “Lançar fatura” e copie o resumo do portal.
+                Nenhuma fatura lançada. Não precisa: o DRE já sai do CardápioWeb. Lance uma de vez em quando
+                para ver se o % de comissão do painel continua batendo com o do portal.
               </div>
             ) : (
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 620 }}>
@@ -283,9 +313,8 @@ export default function Aplicativos() {
             )}
           </div>
           <div style={{ fontSize: 11, color: "#8A8778", marginTop: 8, lineHeight: 1.5 }}>
-            Toque numa fatura para corrigir ou apagar. No DRE, a comissão entra em <b>2.3 Comissões de marketplace</b> e
-            promoções, cancelamentos e ajustes em <b>2.4 Cancelamentos e descontos</b>, pelo percentual da fatura aplicado
-            às vendas do CardápioWeb.
+            Toque numa fatura para corrigir ou apagar. A fatura não muda o DRE: o cartão do aplicativo compara o % dela
+            com o do painel nos mesmos dias e avisa quando a diferença passa de {TOLERANCIA_PP} pontos.
           </div>
         </>
       )}
@@ -387,77 +416,129 @@ function Campo({ rotulo, dica, children }) {
   );
 }
 
-// Cartão de um aplicativo no mês. Com fatura, mostra a divisão real do
-// portal. Sem fatura no mês, mostra o que o DRE está estimando.
-function CartaoApp({ chave, a }) {
+// Cartão de um aplicativo no mês: comissão (% do contrato) e promoção
+// (desconto da loja), os dois sobre os itens vendidos. Com fatura lançada
+// no mês, compara o % do portal com o do painel nos mesmos dias.
+function CartaoApp({ chave, a, onSalvarComissao }) {
   const nome = APPS[chave].nome;
-  if (!a || (Number(a.vendas_cw) === 0 && Number(a.fat_vendas) === 0)) {
+  const [editando, setEditando] = useState(false);
+  const [valorPct, setValorPct] = useState("");
+  const [gravando, setGravando] = useState(false);
+  const [erroPct, setErroPct] = useState("");
+
+  const itens = Number(a?.itens || 0);
+  const comissaoPct = Number(a?.comissao_pct || 0);
+
+  const abrirEdicao = () => {
+    setValorPct(comissaoPct.toLocaleString("pt-BR", { maximumFractionDigits: 2 }));
+    setErroPct("");
+    setEditando(true);
+  };
+  const gravar = async () => {
+    const n = lerValor(valorPct);
+    if (Number.isNaN(n) || n < 0 || n >= 100) { setErroPct("Use um número entre 0 e 99,99."); return; }
+    setGravando(true);
+    const e = await onSalvarComissao(chave, round2(n));
+    setGravando(false);
+    if (e) { setErroPct(e); return; }
+    setEditando(false);
+  };
+
+  const editorComissao = editando ? (
+    <div style={{ display: "flex", gap: 6, alignItems: "center", margin: "4px 0" }}>
+      <input value={valorPct} onChange={(e) => setValorPct(e.target.value)} inputMode="decimal" autoFocus
+        onKeyDown={(e) => { if (e.key === "Enter") gravar(); if (e.key === "Escape") setEditando(false); }}
+        style={{ ...campoInput, width: 80, padding: "5px 8px" }} />
+      <span style={{ fontSize: 12 }}>%</span>
+      <button onClick={gravar} disabled={gravando} style={btnMini} aria-label="Salvar">
+        {gravando ? <Loader2 size={13} /> : <Check size={13} />}
+      </button>
+      <button onClick={() => setEditando(false)} disabled={gravando} style={btnMini} aria-label="Cancelar"><X size={13} /></button>
+    </div>
+  ) : null;
+
+  if (!a || itens === 0) {
     return (
       <div style={cardStyle}>
         <div style={appNome}>{nome}</div>
         <div style={{ fontSize: 12, color: "#8A8778", marginTop: 8 }}>Sem vendas neste mês.</div>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 8, color: "#5F5E5A" }}>
+          <span>Comissão do contrato</span>
+          <span>{pct(comissaoPct)} <button onClick={abrirEdicao} style={btnLapis} aria-label="Mudar comissão"><Pencil size={11} /></button></span>
+        </div>
+        {editorComissao}
+        {erroPct && <div style={{ fontSize: 11, color: COR_COMISSAO }}>{erroPct}</div>}
       </div>
     );
   }
-  const temFatura = Number(a.fat_vendas) > 0;
-  let c, p, o;
-  if (temFatura) {
-    const v = Number(a.fat_vendas);
-    c = (Number(a.fat_comissao) / v) * 100;
-    p = (Number(a.fat_promocoes) / v) * 100;
-    o = (Number(a.fat_outros) / v) * 100;
-  } else {
-    const v = Number(a.vendas_cw) || 1;
-    c = (Number(a.ded_comissao) / v) * 100;
-    p = (Number(a.ded_promocoes) / v) * 100;
-    o = 0;
-  }
-  const totalPct = c + p + o;
-  const parcial = temFatura && a.dias_cobertos < a.dias_mes && Number(a.vendas_estimadas) > 0;
 
-  let alerta = null;
-  if (!temFatura) {
-    alerta = a.base_estimativa === "fatura" ? "Sem fatura neste mês: estimado pela fatura mais próxima"
-      : a.base_estimativa === "configuracao" ? "Sem fatura: estimado pelo % da Configuração do DRE"
-      : "Sem fatura: o DRE não desconta nada";
-  } else if (p > c) {
-    alerta = "Promoção custa mais que a comissão";
+  const c = comissaoPct;
+  const p = (Number(a.desconto_loja) / itens) * 100;
+  const totalPct = c + p;
+  const custo = Number(a.ded_comissao) + Number(a.desconto_loja);
+
+  // Conferência com a fatura, nos dias que ela cobre.
+  let conferencia = null;
+  const fatV = Number(a.fat_vendas);
+  const itensFat = Number(a.itens_fat);
+  if (a.dias_cobertos > 0 && fatV > 0 && itensFat > 0) {
+    const fc = (Number(a.fat_comissao) / fatV) * 100;
+    const fp = (Number(a.fat_promocoes) / fatV) * 100;
+    const fo = (Number(a.fat_outros) / fatV) * 100;
+    const pp = (Number(a.desconto_fat) / itensFat) * 100;
+    const ruim = Math.abs(fc - c) > TOLERANCIA_PP || Math.abs(fp - pp) > TOLERANCIA_PP;
+    conferencia = { fc, fp, fo, pp, ruim };
   }
 
   return (
     <div style={cardStyle}>
       <div style={appNome}>{nome}</div>
       <div style={{ fontSize: 28, fontWeight: 800, marginTop: 4 }}>
-        {pct(totalPct)} <span style={{ fontSize: 12, fontWeight: 600, color: "#8A8778" }}>{temFatura ? "do que vendeu" : "estimado"}</span>
+        {pct(totalPct)} <span style={{ fontSize: 12, fontWeight: 600, color: "#8A8778" }}>dos itens vendidos</span>
       </div>
       <div style={{ display: "flex", height: 10, borderRadius: 5, overflow: "hidden", margin: "10px 0 8px", background: "#F1ECE0" }}>
         <div style={{ width: `${Math.max(c, 0)}%`, background: COR_COMISSAO }} />
         <div style={{ width: `${Math.max(p, 0)}%`, background: COR_PROMO }} />
-        <div style={{ width: `${Math.max(o, 0)}%`, background: COR_OUTROS }} />
       </div>
-      <Linha cor={COR_COMISSAO} rotulo="Comissão" valor={pct(c)} />
-      <Linha cor={COR_PROMO} rotulo="Promoções" valor={pct(p)} />
-      {temFatura && <Linha cor={COR_OUTROS} rotulo="Outros" valor={pct(o)} />}
+      <Linha cor={COR_COMISSAO} rotulo="Comissão do contrato"
+        valor={<>{pct(c)} <button onClick={abrirEdicao} style={btnLapis} aria-label="Mudar comissão"><Pencil size={11} /></button></>} />
+      {editorComissao}
+      {erroPct && <div style={{ fontSize: 11, color: COR_COMISSAO }}>{erroPct}</div>}
+      <Linha cor={COR_PROMO} rotulo="Promoção que você bancou" valor={pct(p)} />
       <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #F1ECE0", fontSize: 12, display: "flex", justifyContent: "space-between" }}>
-        <span>De R$ 100, chega</span>
+        <span>De R$ 100 em itens, chega</span>
         <b style={{ color: "#2F7A3B" }}>{brlCurto(100 - totalPct)}</b>
       </div>
-      <div style={{ fontSize: 11, color: "#5F5E5A", marginTop: 6 }}>
-        No DRE: {brl(Number(a.ded_comissao) + Number(a.ded_promocoes))} sobre {brl(a.vendas_cw)} vendidos
+      <div style={{ fontSize: 11, color: "#5F5E5A", marginTop: 6, lineHeight: 1.5 }}>
+        {a.pedidos} pedidos · {brl(itens)} em itens · custo {brl(custo)}
       </div>
-      {parcial && (
-        <div style={{ fontSize: 11, color: "#9A5B12", marginTop: 4 }}>
-          {a.dias_cobertos} de {a.dias_mes} dias com fatura; {brl(a.vendas_estimadas)} estimado
+      {Number(a.entrega_app) > 0 && (
+        <div style={{ fontSize: 11, color: "#8A8778", marginTop: 2 }}>
+          Entrega e taxas que ficam com o {nome}: {brl(a.entrega_app)} (fora da receita)
         </div>
       )}
-      {alerta && <div style={{ fontSize: 11, color: COR_COMISSAO, marginTop: 4 }}>{alerta}</div>}
+      {Number(a.desconto_app) > 0 && (
+        <div style={{ fontSize: 11, color: "#8A8778", marginTop: 2 }}>
+          Desconto pago pelo {nome}: {brl(a.desconto_app)} (ele te paga; não é custo)
+        </div>
+      )}
+      {conferencia && (
+        <div style={{ fontSize: 11, marginTop: 6, padding: "6px 8px", borderRadius: 8,
+          background: conferencia.ruim ? "#F0999522" : "#2F7A3B12", color: conferencia.ruim ? "#7A2020" : "#22231F" }}>
+          {conferencia.ruim ? <AlertTriangle size={11} style={{ verticalAlign: -1 }} /> : <Check size={11} style={{ verticalAlign: -1 }} />}
+          {" "}Fatura ({a.dias_cobertos} dias): comissão {pct(conferencia.fc)} × painel {pct(c)};
+          promoção {pct(conferencia.fp)} × painel {pct(conferencia.pp)}
+          {conferencia.fo !== 0 && <>; outros {pct(conferencia.fo)} (fora do DRE)</>}
+        </div>
+      )}
+      {p > c && <div style={{ fontSize: 11, color: COR_COMISSAO, marginTop: 4 }}>Promoção custa mais que a comissão</div>}
     </div>
   );
 }
 
 function Linha({ cor, rotulo, valor }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, margin: "3px 0" }}>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, margin: "3px 0" }}>
       <span style={{ color: "#5F5E5A" }}>
         <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2, background: cor, marginRight: 5 }} />
         {rotulo}
@@ -475,6 +556,8 @@ const campoInput = { width: "100%", boxSizing: "border-box", border: "1px solid 
 const btnPrimario = { display: "inline-flex", alignItems: "center", gap: 6, background: "#22231F", color: "#FFFFFF", border: "none", borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
 const btnSecundario = { background: "#F6F1E7", border: "1px solid #E8E2D2", color: "#22231F", borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
 const btnIcone = { border: "none", background: "none", color: "#8A8778", cursor: "pointer", padding: 2, display: "flex" };
+const btnLapis = { border: "none", background: "none", color: "#8A8778", cursor: "pointer", padding: "0 0 0 4px", verticalAlign: -1 };
+const btnMini = { border: "1px solid #E8E2D2", background: "#F6F1E7", color: "#22231F", borderRadius: 6, padding: "4px 6px", cursor: "pointer", display: "flex" };
 const chip = { fontSize: 12, padding: "6px 12px", borderRadius: 999, background: "#FFFFFF", border: "1px solid #E8E2D2", color: "#22231F", cursor: "pointer" };
 const chipAtivo = { background: "#22231F", color: "#FFFFFF", borderColor: "#22231F" };
 const th = { color: "#8A8778", fontWeight: 600, padding: "8px 10px", borderBottom: "1px solid #E8E2D2", whiteSpace: "nowrap" };
