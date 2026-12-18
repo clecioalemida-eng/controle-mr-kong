@@ -33,6 +33,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, AlertTriangle, Check, Search, RefreshCw, Plus, X, Save, ChevronDown, Pencil, Trash2 } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
+import MargemCanais from "./MargemCanais";
 
 function brl(v) {
   return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -188,6 +189,7 @@ const FILTROS_MARGEM = [
 const ABAS = [
   { chave: "precos",  label: "Preços" },
   { chave: "tabela",  label: "Tabela de preços" },
+  { chave: "canais",  label: "Margem por canal" },
   { chave: "insumos", label: "Preço dos insumos" },
 ];
 
@@ -382,6 +384,9 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
           canais={canais} canaisVersao={canaisVersao}
           onMudarCanal={(chave, valores) => setCanais((atual) => ({ ...atual, [chave]: valores }))}
           onErro={setErro} onRecado={setRecado} recarregar={carregar} />
+      )}
+      {aba === "canais" && (
+        <MargemCanais pratos={pratos} onErro={setErro} onRecado={setRecado} />
       )}
       {aba === "insumos" && (
         <AbaInsumos insumos={insumos} usados={insumosUsados} pratos={pratos} fichas={fichas}
