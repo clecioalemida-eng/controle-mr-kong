@@ -640,6 +640,17 @@ export default function FichasTecnicas() {
     );
   }
 
+  // Faixa da margem (18/12/2026): até 5 pontos para cima ou para baixo da
+  // pretendida é "dentro"; além disso, "abaixo" ou "acima". Prato sem ficha
+  // ou com custo pendente não tem faixa.
+  const FOLGA_MARGEM = 5;
+  const faixaDoPrato = (p) => {
+    if (!p.temFicha || p.custoZerado || !(p.preco_venda > 0)) return null;
+    const dif = p.margemPct - margemDoPrato(p).valor;
+    return { dif, faixa: dif < -FOLGA_MARGEM ? "abaixo" : dif > FOLGA_MARGEM ? "acima" : "dentro" };
+  };
+  const contaFaixa = (f) => pratos.filter((p) => p.ativo && faixaDoPrato(p)?.faixa === f).length;
+  const fmtPct = (n) => (Number(n) || 0).toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
   const escondidos = pratos.filter((p) => !p.ativo).length;
   const semLinha = pratos.filter((p) => p.ativo && !String(p.linha_produto || "").trim()).length;
   const semFicha = pratos.filter((p) => p.ativo && !p.temFicha).length;
@@ -648,6 +659,7 @@ export default function FichasTecnicas() {
     .filter((p) => {
       if (filtro === "sem_linha") return !String(p.linha_produto || "").trim();
       if (filtro === "sem_ficha") return !p.temFicha;
+      if (filtro.startsWith("margem_")) return faixaDoPrato(p)?.faixa === filtro.slice(7);
       return true;
     })
     .filter((p) => semAcento(p.nome).includes(semAcento(busca)));
@@ -1006,6 +1018,9 @@ export default function FichasTecnicas() {
           {/* Contador que zera some: chip escrito "(0)" só ocupa espaço. */}
           {[
             { chave: "todos", rotulo: "Todos", quantos: null },
+            { chave: "margem_dentro", rotulo: "Dentro da margem", quantos: contaFaixa("dentro"), cor: "#0F6E56", fixo: filtro === "margem_dentro" },
+            { chave: "margem_abaixo", rotulo: "Abaixo da margem", quantos: contaFaixa("abaixo"), cor: "#A32D2D", fixo: filtro === "margem_abaixo" },
+            { chave: "margem_acima", rotulo: "Acima da margem", quantos: contaFaixa("acima"), cor: "#3A6684", fixo: filtro === "margem_acima" },
             { chave: "sem_linha", rotulo: "Sem linha", quantos: semLinha },
             { chave: "sem_ficha", rotulo: "Sem ficha", quantos: semFicha },
             // Fica visível enquanto está aberto, mesmo quando zera: zerar a
@@ -1021,6 +1036,7 @@ export default function FichasTecnicas() {
                 color: filtro === c.chave ? "#F3EFE3" : "#8A8778",
                 borderColor: filtro === c.chave ? "#22231F" : "#E8E2D2",
               }}>
+              {c.cor && <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c.cor, marginRight: 6 }} />}
               {c.rotulo}{c.quantos != null ? ` (${c.quantos})` : ""}
             </button>
           ))}
@@ -1039,7 +1055,7 @@ export default function FichasTecnicas() {
       ) : <>
       {filtro !== "todos" && visiveis.length === 0 && (
         <div style={{ ...cardStyle, textAlign: "center", color: "#0F6E56", fontSize: 13, marginBottom: 14 }}>
-          Nenhum prato nesse filtro — está tudo preenchido.
+          {filtro.startsWith("margem_") ? "Nenhum prato nessa faixa de margem." : "Nenhum prato nesse filtro — está tudo preenchido."}
         </div>
       )}
 
@@ -1055,6 +1071,9 @@ export default function FichasTecnicas() {
             const m = margemDoPrato(p);
             const sugerido = p.custoTotal > 0 && m.valor < 100 ? p.custoTotal / (1 - m.valor / 100) : 0;
             const abaixo = sugerido > 0 && p.preco_venda < sugerido - 0.005;
+            const fx = faixaDoPrato(p);
+            const corFaixa = !fx ? null : fx.faixa === "abaixo" ? { bg: "#F0999522", fg: "#A32D2D" }
+              : fx.faixa === "acima" ? { bg: "#EAF1F7", fg: "#3A6684" } : { bg: "#2F8F5B22", fg: "#0F6E56" };
             return (
               <div key={p.id} style={{ ...itemRow, flexDirection: "column", alignItems: "stretch", gap: 6, border: (p.temFicha && !p.custoZerado) ? "1px solid #E8E2D2" : "1px solid #F0D8CE" }}>
                 <button onClick={() => { setPratoAtual(p); setTela("editor"); }}
@@ -1067,6 +1086,7 @@ export default function FichasTecnicas() {
                     <div style={{ fontSize: 12, color: "#8A8778" }}>
                       {brl(p.preco_venda)}
                       {sugerido > 0 && <> · sugerido <strong style={{ color: abaixo ? "#A32D2D" : "#22231F" }}>{brl(sugerido)}</strong></>}
+                      {fx && <> · pretendida {fmtPct(m.valor)}%</>}
                     </div>
                   </div>
                   <span style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1075,8 +1095,15 @@ export default function FichasTecnicas() {
                     ) : p.custoZerado ? (
                       <span style={{ ...pill, background: "#F0999522", color: "#A32D2D" }}>Custo pendente</span>
                     ) : p.temFicha ? (
-                      <span style={{ ...pill, background: abaixo ? "#F0999522" : "#2F8F5B22", color: abaixo ? "#A32D2D" : "#0F6E56" }}>
-                        {p.margemPct.toFixed(1)}%
+                      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
+                        <span style={{ ...pill, background: corFaixa ? corFaixa.bg : "#2F8F5B22", color: corFaixa ? corFaixa.fg : "#0F6E56" }}>
+                          {p.margemPct.toFixed(1)}%
+                        </span>
+                        {fx && (
+                          <span style={{ fontSize: 10.5, fontWeight: 600, color: corFaixa.fg }}>
+                            {fx.dif >= 0 ? "+" : "−"}{fmtPct(Math.abs(fx.dif))} {Math.abs(fx.dif) >= 0.95 && Math.abs(fx.dif) < 1.05 ? "ponto" : "pontos"}
+                          </span>
+                        )}
                       </span>
                     ) : (
                       <span style={{ ...pill, background: "#F0999522", color: "#A32D2D" }}>Sem ficha</span>
