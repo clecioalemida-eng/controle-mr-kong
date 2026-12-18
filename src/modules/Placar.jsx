@@ -17,7 +17,7 @@
 // Os números vêm da migração 250: placar_resumo(inicio, fim) traz todos de
 // uma vez e placar_detalhe(chave, inicio, fim) traz os itens de um cartão.
 // A noite de hoje só entra no dia seguinte, depois do robô das 05:30.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, AlertTriangle, X, Download } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { podeVer } from "../lib/permissoes";
@@ -569,14 +569,23 @@ function AbaPlacar({ perfil, permissoes, onAbrirTela }) {
   const periodo = useMemo(() => periodoDe(modo, ancora), [modo, ancora]);
   const periodoAnterior = useMemo(() => periodoDe(modo, andar(modo, ancora, -1)), [modo, ancora]);
 
+  // Cada busca ganha um número. Se você troca de Mês para Noite antes do mês
+  // terminar de chegar, a resposta do mês (mais lenta) chegava depois e
+  // tomava o lugar da noite. Agora só vale a resposta da última busca.
+  const buscaAtual = useRef(0);
+
   const carregar = useCallback(async () => {
+    const minhaBusca = ++buscaAtual.current;
     setCarregando(true);
     setErro(null);
+    setDados(null);
+    setAnterior(null);
     const [atual, ant, est] = await Promise.all([
       supabase.rpc("placar_resumo", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
       supabase.rpc("placar_resumo", { p_inicio: periodoAnterior.inicio, p_fim: periodoAnterior.fim }),
       supabase.rpc("placar_estacoes_resumo", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
     ]);
+    if (minhaBusca !== buscaAtual.current) return; // chegou atrasada: outro período já foi pedido
     if (atual.error) {
       setErro(/placar_resumo/.test(atual.error.message || "")
         ? "Falta rodar a migração 250 no Supabase (SQL Editor)."
