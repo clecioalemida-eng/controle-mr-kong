@@ -8,6 +8,7 @@ import { podeEditar } from "../lib/permissoes";
 import CrmAtendimento from "./CrmAtendimento";
 import CrmAgente from "./CrmAgente";
 import CrmCampanhas from "./CrmCampanhas";
+import { PlacarClientes } from "./Placar";
 
 // ---------------------------------------------------------------------------
 // Módulo CRM
@@ -105,7 +106,7 @@ function faltaMigracao(msg) {
   return /does not exist|não existe|schema cache|Could not find/i.test(msg || "");
 }
 
-export default function Crm({ onVoltar, permissoes }) {
+export default function Crm({ onVoltar, permissoes, perfil }) {
   // Abre no Atendimento: é a tela que a atendente usa o tempo todo.
   const [aba, setAba] = useState("atendimento");
 
@@ -129,7 +130,7 @@ export default function Crm({ onVoltar, permissoes }) {
           })}
         </div>
 
-        {aba === "clientes" && <AbaClientes permissoes={permissoes} />}
+        {aba === "clientes" && <AbaClientes perfil={perfil} permissoes={permissoes} />}
         {aba === "campanhas" && <CrmCampanhas permissoes={permissoes} />}
         {aba === "atendimento" && <CrmAtendimento permissoes={permissoes} />}
         {aba === "agente" && <CrmAgente permissoes={permissoes} />}
@@ -141,7 +142,7 @@ export default function Crm({ onVoltar, permissoes }) {
 // ---------------------------------------------------------------------------
 // Aba Clientes
 // ---------------------------------------------------------------------------
-function AbaClientes({ permissoes }) {
+function AbaClientes({ permissoes, perfil }) {
   const editar = podeEditar(permissoes, "crm");
   const [resumo, setResumo] = useState(null);
   const [lista, setLista] = useState([]);
@@ -363,6 +364,9 @@ function AbaClientes({ permissoes }) {
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
+      {/* --------------- clientes que voltaram e aceites (vieram do Placar) */}
+      <PlacarClientes perfil={perfil} permissoes={permissoes} />
+
       {/* ------------------------------------------------ números do topo */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
         <Stat numero={r.total ?? "—"} rotulo="clientes na base"
