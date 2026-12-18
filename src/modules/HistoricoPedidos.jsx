@@ -18,7 +18,9 @@
 // a data da entrada no estoque e o mês da despesa ficam os do original.
 // Excluir (excluir_pedido_compra) é para pedido lançado duas vezes: o
 // cartão avisa quando há outro do mesmo fornecedor, mesma data e valor.
-// Pagar continua em Contas a pagar.
+// Pago / não pago (18/12/2026, migração 251): um clique no pedido aberto
+// muda todas as contas dele (marcar_pedido_pago), e a edição aceita
+// "a pagar" ou "já paguei" em qualquer forma de pagamento.
 // ---------------------------------------------------------------------------
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, ChevronDown, ChevronRight, FileText, Paperclip, Search, Pencil, Trash2, Plus } from "lucide-react";
@@ -373,6 +375,10 @@ function Pedido({ p, aberto, onAbrir, isAdmin, listas, repetido, aoMudar }) {
             {p.telegram_autor && <span>lançado no Telegram por {p.telegram_autor}</span>}
           </div>
 
+          {isAdmin && p.contas.length > 0 && (
+            <PagoOuNao p={p} aoMudar={aoMudar} />
+          )}
+
           {repetido && (
             <div style={avisoRepetido}>
               ⚠️ <b>Parece repetido:</b> existe outro pedido de {repetido.fornecedor} em {dataCurta(repetido.data_documento)} com o
@@ -432,14 +438,14 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
       if (!l.produto) { setErro(`Item ${k + 1}: escolha o produto do estoque ou um centro de custo.`); return; }
       if (!(num(l.quantidade) > 0)) { setErro(`Item ${k + 1}: a quantidade tem que ser maior que zero.`); return; }
     }
-    if (!vencimento) { setErro(forma === "boleto" ? "Falta o vencimento." : "Falta o dia do pagamento."); return; }
+    if (!vencimento) { setErro(pago ? "Falta o dia do pagamento." : "Falta o vencimento."); return; }
     const achado = listas.fornecedores.find((f) => normForn(f.nome) === normForn(forn));
     setSalvando(true);
     const { data: msg, error } = await supabase.rpc("editar_pedido_compra", {
       p_documento: p.id,
       p_dados: {
         fornecedor: forn.trim(), fornecedor_id: achado?.id || null, data, forma, vencimento,
-        pago: forma === "boleto" ? pago : true,
+        pago,
         itens: linhas.map((l) => {
           const ins = l.produto.startsWith("i:") ? insumoPorId(l.produto.slice(2)) : null;
           return {
@@ -520,23 +526,21 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
       <div style={{ ...sectionLabel, marginTop: 14 }}>Pagamento</div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {FORMAS_EDITAR.map((f) => (
-          <button key={f.valor} onClick={() => setForma(f.valor)} style={forma === f.valor ? chipOn : chip}>{f.label}</button>
+          <button key={f.valor} onClick={() => { setForma(f.valor); if (f.valor !== forma) setPago(f.valor !== "boleto"); }} style={forma === f.valor ? chipOn : chip}>{f.label}</button>
         ))}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 8, marginTop: 8 }}>
         <div>
-          <div style={miniLabel}>{forma === "boleto" ? "Vence em" : "Pago em"}</div>
+          <div style={miniLabel}>Situação</div>
+          <select value={pago ? "pago" : "apagar"} onChange={(e) => setPago(e.target.value === "pago")} style={campo}>
+            <option value="apagar">A pagar</option>
+            <option value="pago">Já paguei</option>
+          </select>
+        </div>
+        <div>
+          <div style={miniLabel}>{pago ? "Pago em" : "Vence em"}</div>
           <input type="date" value={vencimento} onChange={(e) => setVencimento(e.target.value)} style={campo} />
         </div>
-        {forma === "boleto" && (
-          <div>
-            <div style={miniLabel}>Situação</div>
-            <select value={pago ? "pago" : "apagar"} onChange={(e) => setPago(e.target.value === "pago")} style={campo}>
-              <option value="apagar">A pagar</option>
-              <option value="pago">Já paguei</option>
-            </select>
-          </div>
-        )}
       </div>
 
       <div style={{ fontSize: 12, color: "#8A8778", marginTop: 12, lineHeight: 1.5 }}>
@@ -550,6 +554,52 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
         </button>
         <button onClick={aoCancelar} disabled={salvando} style={btnClaro}>Cancelar</button>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pago / não pago com um clique: muda todas as contas do pedido.
+// ---------------------------------------------------------------------------
+function PagoOuNao({ p, aoMudar }) {
+  const todoPago = p.contas.every((c) => c.status === "pago");
+  const hoje = ymdLocal(new Date());
+  const ultimaData = p.contas.map((c) => c.data_vencimento).filter(Boolean).sort().pop();
+  const [data, setData] = useState(todoPago ? (ultimaData || hoje) : hoje);
+  const [salvando, setSalvando] = useState(false);
+
+  const marcar = async (pago) => {
+    if (!data) { window.alert(pago ? "Informe o dia em que pagou." : "Informe o vencimento."); return; }
+    setSalvando(true);
+    const { data: msg, error } = await supabase.rpc("marcar_pedido_pago", { p_documento: p.id, p_pago: pago, p_data: data });
+    setSalvando(false);
+    if (error) { window.alert(error.message); return; }
+    if (msg) window.alert(msg);
+    aoMudar();
+  };
+
+  const campoData = (
+    <input type="date" value={data} onChange={(e) => setData(e.target.value)}
+      style={{ ...campo, width: "auto", padding: "6px 8px", fontSize: 13 }} />
+  );
+  if (todoPago) return (
+    <div style={{ ...caixaPagamento, background: "#E3F1E8", borderColor: "#A9D3C0" }}>
+      <span style={{ color: "#0F6E56", fontWeight: 700 }}>✓ Pago em {dataCurta(ultimaData)}.</span>
+      <button onClick={() => marcar(false)} disabled={salvando} style={btnClaro}>
+        {salvando ? <Loader2 size={14} className="spin" /> : null} Ainda não paguei
+      </button>
+      <span style={{ color: "#8A8778", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
+        volta para "a pagar", vence em {campoData}
+      </span>
+    </div>
+  );
+  return (
+    <div style={{ ...caixaPagamento, background: "#FFF8E6", borderColor: "#F0D58C" }}>
+      <b>Já pagou?</b>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>Pago em {campoData}</span>
+      <button onClick={() => marcar(true)} disabled={salvando} style={{ ...btnBase, background: "#0F6E56", color: "#FFFFFF", border: "1px solid #0F6E56" }}>
+        {salvando ? <Loader2 size={14} className="spin" /> : null} ✓ Marcar como pago
+      </button>
     </div>
   );
 }
@@ -570,3 +620,4 @@ const btnLixo = { background: "none", border: "none", color: "#A32D2D", cursor: 
 const chip = { fontSize: 12.5, padding: "6px 11px", borderRadius: 999, border: "1px solid #DCD4BF", background: "#F6F1E7", color: "#22231F", cursor: "pointer", fontFamily: "inherit" };
 const chipOn = { ...chip, background: "#22231F", color: "#F3EFE3", borderColor: "#22231F" };
 const avisoRepetido = { background: "#FFF8E6", border: "1px solid #F0D58C", borderRadius: 10, padding: "10px 12px", fontSize: 12.5, color: "#6B5A12", marginTop: 12, lineHeight: 1.5 };
+const caixaPagamento = { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", border: "1px solid", borderRadius: 10, padding: "10px 12px", fontSize: 13, marginTop: 12 };
