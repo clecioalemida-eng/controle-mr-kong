@@ -365,33 +365,33 @@ const DETALHES = {
     titulo: "Tempo até sair para entrega", descricao: "Entregas, da mais demorada para a mais rápida, entre o aceite e a saída do motoboy.",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
-    tela: ["comercial", "Comercial"] },
+    tela: ["comercial/operacao", "Comercial → Operação"] },
   tempo_entrega: {
     titulo: "Tempo total da entrega", descricao: "Entregas, da mais demorada para a mais rápida, do pedido feito até o pedido fechado.",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
-    tela: ["comercial", "Comercial"] },
+    tela: ["comercial/operacao", "Comercial → Operação"] },
   cmv: {
     titulo: "CMV", descricao: "Os pratos que mais pesam no custo do período: quanto venderam, quanto custaram pela ficha e o CMV de cada um.",
     colunas: [["Prato", (l) => l.prato], ["Vendidos", (l) => num(l.vendidos, 0), null, true], ["Venda", (l) => brl(l.venda), null, true],
       ["Custo", (l) => brl(l.custo), null, true], ["CMV do prato", (l) => (l.cmv == null ? "—" : `${num(l.cmv, 0)}%`), (l, m) => (l.cmv > m ? "ruim" : "bom"), true]],
-    tela: ["financeiro", "Financeiro"] },
+    tela: ["supply/fichas", "Fichas técnicas"] },
   sem_ficha: {
     titulo: "Venda sem ficha técnica", descricao: "Itens vendidos que não têm ficha técnica e por isso entram no CMV sem custo.",
     colunas: [["Item vendido", (l) => l.item], ["Vezes", (l) => num(l.vezes, 0), null, true], ["Venda", (l) => brl(l.venda), null, true]],
-    tela: ["financeiro", "Financeiro"] },
+    tela: ["supply/fichas", "Fichas técnicas"] },
   faturamento: {
     titulo: "Faturamento", descricao: "Noite a noite, contra a meta da noite (meta do mês ÷ noites abertas).",
     colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Pedidos", (l) => l.pedidos, null, true], ["Ticket", (l) => brl(l.ticket), null, true],
       ["Venda", (l) => brl(l.venda), (l, m) => (l.venda >= m ? "bom" : "ruim"), true]],
     metaLinha: (metas, ctx) => metas.faturamento / ctx.noitesMes,
-    tela: ["financeiro", "Financeiro → Vendas"] },
+    tela: ["financeiro/vendas", "Financeiro → Vendas"] },
   entregas_noite: {
     titulo: "Entregas por noite", descricao: "Cada noite do período, por canal.",
     fonte: "faturamento",
     colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Próprio", (l) => l.proprio, null, true], ["iFood", (l) => l.ifood, null, true],
       ["Keeta", (l) => l.keeta, null, true], ["99", (l) => l.food99, null, true], ["Total", (l) => l.entregas, (l, m) => (l.entregas >= m ? "bom" : "ruim"), true]],
-    tela: ["comercial", "Comercial"] },
+    tela: ["comercial/operacao", "Comercial → Operação"] },
   pedidos_noite: {
     titulo: "Pedidos por noite", descricao: "Cada noite do período: pedidos fechados, ticket e venda.",
     fonte: "faturamento",
@@ -402,7 +402,7 @@ const DETALHES = {
     titulo: "Ticket médio", descricao: "Por canal: mesa, balcão, cardápio próprio e aplicativos.",
     colunas: [["Canal", (l) => NOME_CANAL[l.canal] || l.canal], ["Pedidos", (l) => l.pedidos, null, true], ["Venda", (l) => brl(l.venda), null, true],
       ["Ticket", (l) => brl(l.ticket), (l, m) => (l.ticket >= m ? "bom" : "ruim"), true]],
-    tela: ["financeiro", "Financeiro → Vendas"] },
+    tela: ["financeiro/vendas", "Financeiro → Vendas"] },
   cancelamento: {
     titulo: "Cancelamentos", descricao: "Cada pedido cancelado do período, com o motivo. Teste, duplicado e transferido são internos e não contam como venda perdida.",
     filtro: { campo: "tipo", opcoes: ["venda perdida", "teste sem explicação", "interno (não conta)"] },
@@ -423,7 +423,7 @@ const DETALHES = {
     titulo: "Custo de pessoal", descricao: "As contas de pessoal do período (folha, diárias, entrega), pela competência.",
     colunas: [["Conta", (l) => l.conta], ["Competência", (l) => dataCurta(l.data)], ["Situação", (l) => (l.pago ? "paga" : "em aberto"), (l) => (l.pago ? "bom" : null)],
       ["Valor", (l) => brl(l.valor), null, true]],
-    tela: ["financeiro", "Financeiro → Contas a pagar"] },
+    tela: ["financeiro/contaspagar", "Financeiro → Contas a pagar"] },
   hora_extra: {
     titulo: "Hora extra", descricao: "Horas extras previstas por pessoa em cada semana, e se foram aprovadas.",
     colunas: [["Semana", (l) => dataCurta(l.semana)], ["Pessoa", (l) => l.pessoa], ["Motivo", (l) => l.motivo || "—"],
@@ -438,7 +438,7 @@ const DETALHES = {
     titulo: "Itens abaixo do mínimo", descricao: "Insumos com estoque abaixo do mínimo cadastrado, agora.",
     colunas: [["Insumo", (l) => l.insumo], ["Tem", (l) => `${num(l.tem, 1)} ${l.unidade || ""}`, null, true],
       ["Mínimo", (l) => `${num(l.minimo, 1)} ${l.unidade || ""}`, null, true], ["Comprar", (l) => `${num(l.comprar, 1)} ${l.unidade || ""}`, () => "ruim", true]],
-    tela: ["supply", "Supply Chain → Estoque"] },
+    tela: ["supply/insumos", "Supply Chain → Insumos"] },
   voltaram: {
     titulo: "Clientes que voltaram", descricao: "Quem comprou no período (identificado no CardápioWeb), de quem mais pediu para quem menos. \"Voltou\" = já tinha comprado nos 6 meses anteriores.",
     filtro: { campo: "voltou", opcoes: [[true, "voltaram"], [false, "primeira vez"]] },
@@ -476,6 +476,16 @@ DETALHES.est_sem = {
   tela: ["supply/fichas", "Fichas técnicas"],
 };
 
+// Abre outra tela do painel ("supply/fichas" = módulo/aba). O App só lê o
+// endereço quando carrega; por isso trocar só o #endereço não mudava nada.
+// Sem o onAbrirTela (App antigo), grava o endereço e recarrega.
+function abrirTela(chave, onAbrirTela) {
+  const [tela, aba, sub] = chave.split("/");
+  if (onAbrirTela) { onAbrirTela(tela, aba, sub); return; }
+  window.location.hash = chave;
+  window.location.reload();
+}
+
 const NOME_CANAL = { portal: "balcão / sistema", catalog: "cardápio próprio", ifood: "iFood", keeta: "Keeta", food99: "99Food" };
 function nomeCanal(c) { return NOME_CANAL[c] || c || ""; }
 
@@ -499,7 +509,7 @@ const META_INFO = [
 const ABAS = [["placar", "Placar"], ["premio", "Prêmio da gerente"], ["metas", "Metas"], ["como", "Como funciona"]];
 const ABAS_DO_PREMIO = ["mes", "historico", "regras"];
 
-export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subInicial, onAba }) {
+export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subInicial, onAba, onAbrirTela }) {
   // Link antigo do Painel da gerente (#gerente/historico) abre o Prêmio.
   const abaDoLink = ABAS_DO_PREMIO.includes(abaInicial) ? "premio" : abaInicial;
   const [aba, setAbaInterna] = useState(ABAS.some(([k]) => k === abaDoLink) ? abaDoLink : "placar");
@@ -536,7 +546,7 @@ export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subIn
           ))}
         </div>
 
-        {aba === "placar" && <AbaPlacar perfil={perfil} permissoes={permissoes} />}
+        {aba === "placar" && <AbaPlacar perfil={perfil} permissoes={permissoes} onAbrirTela={onAbrirTela} />}
         {aba === "metas" && <AbaMetas perfil={perfil} />}
         {aba === "como" && <ComoFunciona />}
       </div>
@@ -547,7 +557,7 @@ export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subIn
 // ---------------------------------------------------------------------------
 // Aba Placar
 // ---------------------------------------------------------------------------
-function AbaPlacar({ perfil, permissoes }) {
+function AbaPlacar({ perfil, permissoes, onAbrirTela }) {
   const [modo, setModo] = useState("mes");
   const [ancora, setAncora] = useState(ultimaNoiteFechada());
   const [dados, setDados] = useState(null);
@@ -693,6 +703,7 @@ function AbaPlacar({ perfil, permissoes }) {
 
       {aberto && (
         <Detalhe
+          onAbrirTela={onAbrirTela}
           cartao={aberto}
           periodo={periodo}
           nomePeriodo={nomePeriodo(modo, periodo)}
@@ -794,7 +805,7 @@ function Cartao({ c, onAbrir }) {
 // ---------------------------------------------------------------------------
 // A lista que abre ao tocar no cartão
 // ---------------------------------------------------------------------------
-function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, permissoes, onFechar }) {
+function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, permissoes, onFechar, onAbrirTela }) {
   const def = DETALHES[cartao.detalhe];
   const [linhas, setLinhas] = useState(null);
   const [erro, setErro] = useState(null);
@@ -917,7 +928,7 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
               <button onClick={baixar} style={botao2}><Download size={13} style={{ verticalAlign: -2 }} /> Baixar planilha</button>
             )}
             {podeAbrirTela && (
-              <button onClick={() => { window.location.hash = telaChave; }} style={botao1}>Abrir {telaNome} ›</button>
+              <button onClick={() => abrirTela(telaChave, onAbrirTela)} style={botao1}>Abrir {telaNome} ›</button>
             )}
           </span>
         </div>
