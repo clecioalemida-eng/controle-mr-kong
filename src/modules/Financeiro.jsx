@@ -8,6 +8,8 @@ import ContasPagar from "./ContasPagar";
 import RelatorioFiado from "./RelatorioFiado";
 import DRE from "./DRE";
 import FormacaoPrecos from "./FormacaoPrecos";
+// Quanto Keeta, iFood e 99Food tiram de cada venda (migração 247).
+import Aplicativos from "./Aplicativos";
 // Saíram daqui, cada um pro módulo onde faz sentido:
 //   - Dashboard  -> módulo próprio (DashboardModulo.jsx)
 //   - Equipe     -> "Gente e Gestão" (GenteGestao.jsx)
@@ -24,6 +26,7 @@ const ABAS = [
   { chave: "conferencia", label: "Conferência de caixa" },
   { chave: "contaspagar", label: "Contas a pagar" },
   { chave: "fluxo", label: "Entrou e saiu" },
+  { chave: "aplicativos", label: "Aplicativos" },
   { chave: "dre", label: "DRE" },
   { chave: "precos", label: "Formação de preços" },
   { chave: "fiado", label: "Fiado" },
@@ -112,6 +115,8 @@ export default function Financeiro({ onVoltar, abaInicial, subInicial, onAba, pe
               <ContasPagar />
             ) : aba === "fluxo" ? (
               <EntrouSaiu />
+            ) : aba === "aplicativos" ? (
+              <Aplicativos />
             ) : aba === "dre" ? (
               <DRE permissoes={permissoes} abaInicial={subInicial} onAba={(x) => onAba && onAba(aba, x)} />
             ) : aba === "fiado" ? (
