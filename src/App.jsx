@@ -248,6 +248,8 @@ export default function App() {
           subInicial={sub2}
           onAba={(a1, a2) => { setSub(a1 || null); setSub2(a2 || null); }}
           onVoltar={() => { setSub(null); setSub2(null); setTela("home"); }}
+          // Abrir outra tela de dentro de um módulo (o Placar usa).
+          onAbrirTela={(t, a1, a2) => { setSub(a1 || null); setSub2(a2 || null); setTela(t); }}
         />
       );
     }
