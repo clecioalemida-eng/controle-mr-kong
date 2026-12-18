@@ -131,11 +131,50 @@ const CORES = {
 // números que crescem com o tamanho do período (faturamento, hora extra,
 // aceites): a meta do mês é dividida pelas noites do período.
 // ---------------------------------------------------------------------------
+// Cartão de uma estação. Fica cinza quando quase ninguém marca "pronto"
+// (menos de 5 pedidos ou de 20% marcados): a média não diria nada.
+function cartaoEstacao(setor, nome) {
+  const dadoDe = (d) => d.estacoes?.[setor];
+  return {
+    chave: `tempo_${setor}`, nome, menor: true, un: "min",
+    v: (d) => {
+      const e = dadoDe(d);
+      return e && e.media != null ? Number(e.media) : null;
+    },
+    semDadoSe: (d) => {
+      if (!d.estacoes) return d.estacoesErro || "sem dado";
+      const e = dadoDe(d);
+      if (!e || !e.pedidos) return "nenhum pedido no período";
+      if (e.marcados < 5 || e.marcados < e.pedidos * 0.2) {
+        return `quase não marca: ${e.sem_pronto} de ${e.pedidos} sem "pronto"`;
+      }
+      return null;
+    },
+    fmt: (v) => `${num(v, 1)} min`,
+    meta: (m, d) => `média · meta ${num(m, 0)} min · metade sai em ${num(dadoDe(d)?.mediana, 1)}`,
+    extra: (d) => {
+      const e = dadoDe(d);
+      return e ? `${e.sem_pronto} de ${e.pedidos} pedidos sem "pronto" (${num(e.sem_pronto / e.pedidos * 100, 0)}%)` : null;
+    },
+    extraRuim: (d) => {
+      const e = dadoDe(d);
+      return e ? e.sem_pronto / e.pedidos > 0.1 : false;
+    },
+    // Cinza por falta de marcação: mostra mesmo assim a média dos poucos marcados.
+    extraCinza: (d, metas) => {
+      const e = dadoDe(d);
+      if (!e || !e.marcados || e.media == null) return null;
+      return `nos ${e.marcados} marcados: ${num(e.media, 1)} min · meta ${num(metas[`tempo_${setor}`], 0)} min`;
+    },
+    detalhe: `est_${setor}`,
+  };
+}
+
 const DEPARTAMENTOS = [
   {
     chave: "cozinha", nome: "🍔 Cozinha", fonte: "Comercial → Operação · Fichas técnicas",
     cartoes: [
-      { chave: "tempo_lanche", nome: "Tempo de lanche", premio: true, menor: true, un: "min",
+      { chave: "tempo_lanche", nome: "Tempo de cozinha · todos", premio: true, menor: true, un: "min",
         v: (d) => d.lanche_pedidos ? Number(d.tempo_lanche) : null,
         fmt: (v) => `${num(v, 1)} min`,
         meta: (m) => `média aceito → pronto · meta ${num(m, 0)} min`,
@@ -159,6 +198,29 @@ const DEPARTAMENTOS = [
         fmt: (v) => brl(v),
         meta: (m) => `por noite · meta: até ${brl(m)}`,
         detalhe: "sem_ficha" },
+    ],
+  },
+  {
+    // Migração 252. O "pronto" é do pedido inteiro: a estação leva o tempo
+    // dos pedidos que têm item dela (pedido misto conta nas duas).
+    chave: "estacoes", nome: "⏱ Tempo por estação", fonte: "só pedidos marcados como prontos no KDS",
+    cartoes: [
+      cartaoEstacao("chapa", "🔥 Chapa"),
+      cartaoEstacao("cozinha", "🍟 Cozinha (fritas e porções)"),
+      cartaoEstacao("espetinho", "🍢 Espetinho"),
+      cartaoEstacao("bar", "🥤 Bar e açaí"),
+      { chave: "est_sem", nome: "❓ Sem estação no cadastro", menor: true, un: "",
+        v: (d) => (d.estacoes ? Number(d.estacoes.sem?.pedidos || 0) : null),
+        semDadoSe: (d) => (d.estacoes ? null : d.estacoesErro || "sem dado"),
+        corFixa: (v) => (v > 0 ? "y" : "g"),
+        fmt: (v) => num(v, 0),
+        meta: () => "pedidos com item que não tem estação",
+        semMeta: true,
+        extra: (d) => {
+          const it = d.estacoes?.sem_itens || [];
+          return it.length ? it.map((i) => `${i.nome} (${i.pedidos})`).join(", ") : "todos os itens têm estação";
+        },
+        detalhe: "est_sem" },
     ],
   },
   {
@@ -389,6 +451,31 @@ const DETALHES = {
     tela: ["crm", "CRM → Clientes"] },
 };
 
+// Listas das estações (migração 252): vêm de outra função do banco.
+function detalheEstacao(setor, titulo) {
+  return {
+    titulo, descricao: "Pedidos com item desta estação: primeiro os marcados como prontos, do mais demorado; depois os que ficaram sem \"pronto\". \"Junto com\" mostra as outras estações do mesmo pedido.",
+    chamada: (p) => supabase.rpc("placar_estacao_detalhe", { p_setor: setor, p_inicio: p.inicio, p_fim: p.fim }),
+    filtro: { campo: "situacao", opcoes: [["marcado", "marcados"], ["sem pronto", 'sem "pronto"']] },
+    metaLinha: (metas) => Number(metas[`tempo_${setor}`]),
+    colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
+      ["Itens", (l) => l.itens || ""], ["Junto com", (l) => l.junto || "—"],
+      ["Tempo", (l) => (l.minutos == null ? 'sem "pronto"' : `${l.minutos} min`), (l, m) => (l.minutos == null || l.minutos > m ? "ruim" : "bom"), true]],
+    tela: ["desempenho", "Comercial → Tempo de cozinha"],
+  };
+}
+DETALHES.est_chapa = detalheEstacao("chapa", "Chapa");
+DETALHES.est_cozinha = detalheEstacao("cozinha", "Cozinha (fritas e porções)");
+DETALHES.est_espetinho = detalheEstacao("espetinho", "Espetinho");
+DETALHES.est_bar = detalheEstacao("bar", "Bar e açaí");
+DETALHES.est_sem = {
+  titulo: "Sem estação no cadastro",
+  descricao: "Itens que precisam de preparo mas não têm estação no cadastro do prato. Marque a estação em Fichas técnicas: eles passam a contar na estação certa, inclusive nos meses passados.",
+  chamada: (p) => supabase.rpc("placar_estacao_detalhe", { p_setor: "sem", p_inicio: p.inicio, p_fim: p.fim }),
+  colunas: [["Item", (l) => l.item], ["Pedidos", (l) => l.pedidos, null, true]],
+  tela: ["supply/fichas", "Fichas técnicas"],
+};
+
 const NOME_CANAL = { portal: "balcão / sistema", catalog: "cardápio próprio", ifood: "iFood", keeta: "Keeta", food99: "99Food" };
 function nomeCanal(c) { return NOME_CANAL[c] || c || ""; }
 
@@ -397,7 +484,9 @@ function nomeCanal(c) { return NOME_CANAL[c] || c || ""; }
 const META_INFO = [
   ["faturamento", "Faturamento do mês", "R$"], ["ticket", "Ticket médio", "R$"], ["pedidos_noite", "Pedidos por noite", ""],
   ["cmv", "CMV · máximo", "%"], ["sem_pronto", 'Pedidos sem "pronto" · máximo', "%"], ["sem_ficha", "Venda sem ficha por noite · máximo", "R$"],
-  ["tempo_lanche", "Tempo de lanche · máximo", "min"], ["entregas_noite", "Entregas por noite", ""], ["tempo_saida", "Tempo até sair · máximo", "min"],
+  ["tempo_lanche", "Tempo de cozinha (todos) · máximo", "min"],
+  ["tempo_chapa", "Chapa · máximo", "min"], ["tempo_cozinha", "Cozinha (fritas e porções) · máximo", "min"],
+  ["tempo_espetinho", "Espetinho · máximo", "min"], ["tempo_bar", "Bar e açaí · máximo", "min"], ["entregas_noite", "Entregas por noite", ""], ["tempo_saida", "Tempo até sair · máximo", "min"],
   ["tempo_entrega", "Tempo total da entrega · máximo", "min"], ["cancelamento", "Cancelamentos · máximo", "%"], ["google", "Nota do Google", "★"],
   ["checklist", "Checklists feitos", "%"], ["custo_pessoal", "Custo de pessoal · máximo", "%"], ["hora_extra", "Hora extra no mês · máximo", "h"],
   ["notas_no_prazo", "Notas lançadas no prazo", "%"], ["abaixo_minimo", "Itens abaixo do mínimo · máximo", ""],
@@ -473,9 +562,10 @@ function AbaPlacar({ perfil, permissoes }) {
   const carregar = useCallback(async () => {
     setCarregando(true);
     setErro(null);
-    const [atual, ant] = await Promise.all([
+    const [atual, ant, est] = await Promise.all([
       supabase.rpc("placar_resumo", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
       supabase.rpc("placar_resumo", { p_inicio: periodoAnterior.inicio, p_fim: periodoAnterior.fim }),
+      supabase.rpc("placar_estacoes_resumo", { p_inicio: periodo.inicio, p_fim: periodo.fim }),
     ]);
     if (atual.error) {
       setErro(/placar_resumo/.test(atual.error.message || "")
@@ -483,7 +573,11 @@ function AbaPlacar({ perfil, permissoes }) {
         : atual.error.message);
       setDados(null);
     } else {
-      setDados(atual.data);
+      // Sem a migração 252, os cartões das estações ficam cinza com o aviso.
+      const estacoesErro = est.error
+        ? (/placar_estacoes_resumo/.test(est.error.message || "") ? "falta rodar a migração 252" : est.error.message)
+        : null;
+      setDados({ ...atual.data, estacoes: est.error ? null : est.data, estacoesErro });
       setAnterior(ant.error ? null : ant.data);
     }
     setCarregando(false);
@@ -621,13 +715,16 @@ function avaliar(c, d, ant, metas, ctx) {
   const semDado = c.semDadoSe ? c.semDadoSe(d) : null;
   const v = c.v(d);
   if (semDado || v == null || Number.isNaN(v)) {
-    return { ...c, cor: "n", texto: "—", linhaMeta: semDado || "sem dado no período" };
+    return {
+      ...c, cor: "n", texto: "—", linhaMeta: semDado || "sem dado no período",
+      extra: c.extraCinza ? c.extraCinza(d, metas) : null, extraRuim: false,
+    };
   }
   // Meta do mês × noites do período ÷ noites do mês, nos números que somam.
   let meta = metas[c.chave] == null ? null : Number(metas[c.chave]);
   if (meta != null && c.soma) meta *= ctx.fator;
   const comparar = c.comparar ? c.comparar(d, ctx) : v;
-  const cor = corDe(comparar, meta, c.menor);
+  const cor = c.corFixa ? c.corFixa(v) : corDe(comparar, meta, c.menor);
 
   // Comparação com o período anterior (quando dá para comparar).
   let tendencia = null;
@@ -649,9 +746,10 @@ function avaliar(c, d, ant, metas, ctx) {
   const extra = c.extra ? c.extra(d, meta, v) : null;
   return {
     ...c, valor: v, meta, cor, texto: c.fmt(v),
-    linhaMeta: meta == null ? "" : c.meta(meta, d, ctx),
+    linhaMeta: meta == null && !c.semMeta ? "" : c.meta(meta, d, ctx),
     extra, tendencia,
-    barra: meta ? Math.max(4, Math.min(100, c.menor ? (meta / Math.max(comparar, 1e-9)) * 100 : (comparar / meta) * 100)) : null,
+    extraRuim: typeof c.extraRuim === "function" ? c.extraRuim(d) : c.extraRuim,
+    barra: meta && !c.semMeta ? Math.max(4, Math.min(100, c.menor ? (meta / Math.max(comparar, 1e-9)) * 100 : (comparar / meta) * 100)) : null,
   };
 }
 
@@ -705,7 +803,10 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
   useEffect(() => {
     let vivo = true;
     setLinhas(null); setErro(null); setFiltro(null);
-    supabase.rpc("placar_detalhe", { p_chave: def.fonte || cartao.detalhe, p_inicio: periodo.inicio, p_fim: periodo.fim })
+    const chamada = def.chamada
+      ? def.chamada(periodo)
+      : supabase.rpc("placar_detalhe", { p_chave: def.fonte || cartao.detalhe, p_inicio: periodo.inicio, p_fim: periodo.fim });
+    chamada
       .then(({ data, error }) => {
         if (!vivo) return;
         if (error) setErro(error.message); else setLinhas(Array.isArray(data) ? data : []);
@@ -728,7 +829,7 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
   const visiveis = (linhas || []).filter((l) => filtro == null || l[def.filtro.campo] === filtro);
 
   const [telaChave, telaNome] = def.tela || [];
-  const podeAbrirTela = telaChave && (perfil?.is_admin || podeVer(permissoes, telaChave));
+  const podeAbrirTela = telaChave && (perfil?.is_admin || podeVer(permissoes, telaChave.split("/")[0]));
 
   function baixar() {
     const cab = def.colunas.map(([n]) => n || "");
@@ -850,7 +951,7 @@ function AbaMetas({ perfil }) {
   async function salvar() {
     setSalvando(true); setErro(null); setAviso(null);
     let mudou = 0;
-    for (const [chave] of META_INFO) {
+    for (const [chave] of META_INFO.filter(([k]) => metas[k] != null)) {
       // "1.500,50" e "4,7" viram número; "4.7" (com ponto) também vale.
       const bruto = String(form[chave] ?? "").trim();
       const texto = bruto.includes(",") ? bruto.replace(/\./g, "").replace(",", ".") : bruto;
@@ -878,7 +979,7 @@ function AbaMetas({ perfil }) {
   return (
     <>
       <div style={{ ...cardStyle, padding: "6px 14px" }}>
-        {META_INFO.map(([chave, nome, un]) => (
+        {META_INFO.filter(([k]) => metas[k] != null).map(([chave, nome, un]) => (
           <div key={chave} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F0EBDD", fontSize: 13, gap: 10 }}>
             <span>{nome}</span>
             <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -925,6 +1026,7 @@ function ComoFunciona() {
       <p><b>Metas que somam.</b> Faturamento, hora extra e aceites de mensagem crescem com o período: numa semana, a meta é a do mês dividida pelas noites. No mês em andamento, o faturamento compara a projeção (média por noite × noites do mês).</p>
       <p><b>Tocar no cartão.</b> Abre a lista do que deu aquele número, do pior para o melhor, com a planilha para baixar e o atalho para a tela de origem.</p>
       <p><b>Tempo de lanche.</b> Média do aceito até o pronto no KDS. Pedido sem "pronto" entra como 18 min, igual ao prêmio: não vale a pena deixar de marcar.</p>
+      <p><b>Tempo por estação.</b> O CardápioWeb marca "pronto" no pedido inteiro, não em cada item. Por isso o tempo da chapa é o tempo dos pedidos que têm item da chapa; pedido com lanche e açaí conta nas duas estações. A média só usa os pedidos marcados, e o cartão mostra junto quantos ficaram sem "pronto". Quando quase ninguém marca, o cartão fica cinza. A estação vem do cadastro do prato, em Fichas técnicas.</p>
       <p><b>Clientes que voltaram.</b> Dos clientes identificados no CardápioWeb que compraram no período, quantos já tinham comprado nos 6 meses antes.</p>
       <p style={{ marginBottom: 0 }}><b>O prêmio.</b> A etiqueta <span style={{ fontSize: 10.5, fontWeight: 700, color: "#6B2FBF", background: "#F1E9FB", padding: "1px 6px", borderRadius: 5 }}>prêmio</span> marca os números que pagam a gerente. O cálculo do prêmio continua na aba Prêmio da gerente, com as réguas dele.</p>
     </div>
