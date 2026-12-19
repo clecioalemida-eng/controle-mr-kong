@@ -184,9 +184,26 @@ const DEPARTAMENTOS = [
         v: (d) => d.receita_com_ficha > 0 ? d.cmv_rs / d.receita_com_ficha * 100 : null,
         fmt: (v) => `${num(v, 1)}%`,
         meta: (m) => `custo pela ficha ÷ venda · meta até ${num(m, 0)}%`,
-        extra: (d, m, v) => v != null && v > m && d.receita_com_ficha
-          ? `${num(v - m, 1)} pts acima · ${brlCurto((v - m) / 100 * d.receita_com_ficha)} no período` : null,
+        // A refeição da equipe (linha "Janta funcionario") fica fora do CMV
+        // desde a migração 256 e aparece no cartão ao lado.
+        extra: (d, m, v) => {
+          const partes = [];
+          if (v != null && v > m && d.receita_com_ficha) {
+            partes.push(`${num(v - m, 1)} pts acima · ${brlCurto((v - m) / 100 * d.receita_com_ficha)} no período`);
+          }
+          if (Number(d.equipe_rs) > 0) partes.push(`🍽️ refeição da equipe fora do CMV: ${brl(d.equipe_rs)}`);
+          return partes.length ? partes.join(" · ") : null;
+        },
         detalhe: "cmv" },
+      { chave: "refeicao_equipe", nome: "🍽️ Refeição da equipe", menor: true, un: "R$", semMeta: true,
+        v: (d) => (d.equipe_rs == null ? null : Number(d.equipe_rs)),
+        corFixa: () => "y",
+        fmt: (v) => brl(v),
+        meta: (m, d) => (Number(d.equipe_refeicoes) > 0
+          ? `${num(d.equipe_refeicoes, 0)} refeições · ${brl(d.equipe_rs / d.equipe_refeicoes)} cada`
+          : "nenhuma refeição da equipe no período"),
+        extra: () => "custo pela ficha do que a equipe comeu · não entra no CMV",
+        detalhe: "refeicao_equipe" },
       { chave: "sem_pronto", nome: 'Pedidos sem "pronto" no KDS', menor: true, un: "pts",
         v: (d) => d.lanche_pedidos ? d.sem_pronto / d.lanche_pedidos * 100 : null,
         fmt: (v) => `${num(v, 0)}%`,
@@ -371,6 +388,11 @@ const DETALHES = {
     titulo: "CMV", descricao: "Os pratos que mais pesam no custo do período: quanto venderam, quanto custaram pela ficha e o CMV de cada um.",
     colunas: [["Prato", (l) => l.prato], ["Vendidos", (l) => num(l.vendidos, 0), null, true], ["Venda", (l) => brl(l.venda), null, true],
       ["Custo", (l) => brl(l.custo), null, true], ["CMV do prato", (l) => (l.cmv == null ? "—" : `${num(l.cmv, 0)}%`), (l, m) => (l.cmv > m ? "ruim" : "bom"), true]],
+    tela: ["supply/fichas", "Fichas técnicas"] },
+  refeicao_equipe: {
+    titulo: "Refeição da equipe", descricao: "O que a equipe comeu no período, pelo custo da ficha. Não entra no CMV. Prato da equipe é o que está na linha \"Janta funcionario\" das Fichas técnicas.",
+    colunas: [["Prato", (l) => l.prato], ["Refeições", (l) => num(l.refeicoes, 0), null, true],
+      ["Custo", (l) => brl(l.custo), null, true], ["Custo de cada", (l) => brl(l.custo_un), null, true]],
     tela: ["supply/fichas", "Fichas técnicas"] },
   sem_ficha: {
     titulo: "Venda sem ficha técnica", descricao: "Itens vendidos que não têm ficha técnica e por isso entram no CMV sem custo.",
