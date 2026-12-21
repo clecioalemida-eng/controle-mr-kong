@@ -135,6 +135,7 @@ export default function Desempenho({ perfil, permissoes, onVoltar, embutido = fa
 // =====================================================================
 const PERIODOS = [
   { chave: "ontem", label: "Ontem" },
+  { chave: "fds",   label: "Fim de semana" },
   { chave: "7",     label: "7 dias" },
   { chave: "30",    label: "30 dias" },
 ];
@@ -165,6 +166,16 @@ function somarDias(iso, n) {
 function intervaloDoPeriodo(chave) {
   const hoje = diaOperacionalHoje();
   if (chave === "ontem") { const o = somarDias(hoje, -1); return { inicio: o, fim: o }; }
+  if (chave === "fds") {
+    // Sexta a domingo. De sexta a domingo: o fim de semana corrente até hoje.
+    // De segunda a quinta: o último fim de semana inteiro.
+    const dow = new Date(hoje + "T12:00:00Z").getUTCDay();
+    if (dow === 5) return { inicio: hoje, fim: hoje };
+    if (dow === 6) return { inicio: somarDias(hoje, -1), fim: hoje };
+    if (dow === 0) return { inicio: somarDias(hoje, -2), fim: hoje };
+    const domingo = somarDias(hoje, -dow);
+    return { inicio: somarDias(domingo, -2), fim: domingo };
+  }
   const dias = Number(chave) || 7;
   return { inicio: somarDias(hoje, -(dias - 1)), fim: hoje };
 }
@@ -408,12 +419,206 @@ function analisarEntrega(linhas, entregas) {
   };
 }
 
+// ---------------------------------------------------------------------
+// SALÃO × DELIVERY (21/12/2026)
+//
+// No salão o "pronto" já é a entrega: bateu o sino, o lanche vai pra mesa.
+// Então o salão só mede preparo, e o "pronto → saiu" é só do delivery.
+// Quem decide é o tipo do pedido no CardápioWeb (order_type, guardado em
+// pedidos_cache): "delivery" é delivery; mesa, balcão e retirada contam
+// como salão. Pedido sem tipo guardado cai pelo canal.
+// ---------------------------------------------------------------------
+const VERMELHO_PREPARO = 12;   // setor_sla: vermelho a partir de 12 min
+const VERMELHO_DESPACHO = 10;  // producao_config: despacho vermelho a partir de 10 min
+const CANAIS_APP = new Set(["ifood", "food99", "keeta", "rappi"]);
+const GRUPOS_CANAL = [
+  { chave: "salao",   label: "Salão",            nota: "pronto = entregue (bateu o sino, foi pra mesa)" },
+  { chave: "apps",    label: "Aplicativos",      nota: "iFood, 99Food, Keeta" },
+  { chave: "proprio", label: "Delivery próprio", nota: "cardápio digital e WhatsApp" },
+];
+
+function grupoDoPedido(r, tipos) {
+  const tipo = tipos[r.pedido_id];
+  const canal = String(r.canal || "").toLowerCase();
+  if (tipo) {
+    if (tipo !== "delivery") return "salao";
+    return CANAIS_APP.has(canal) ? "apps" : "proprio";
+  }
+  if (CANAIS_APP.has(canal)) return "apps";
+  if (canal === "portal") return "salao";
+  return "proprio";
+}
+
+function medirGrupo(lista) {
+  const fluxo = lista.filter((r) => r.aceito_em);
+  const preparo = fluxo.map((r) => minutos(r.aceito_em, r.pronto_em)).filter((m) => m !== null && m > 0 && m <= 120);
+  const despacho = fluxo.map((r) => minutos(r.pronto_em, r.saiu_em)).filter((m) => m !== null && m >= 0 && m <= 120);
+  return {
+    pedidos: lista.length,
+    semKds: lista.filter((r) => r.nasceu_fechado && !r.aceito_em).length,
+    fluxo: fluxo.length,
+    comPronto: preparo.length,
+    pct: fluxo.length ? preparo.length / fluxo.length : null,
+    preparo: mediana(preparo),
+    acima: preparo.length ? preparo.filter((m) => m > VERMELHO_PREPARO).length / preparo.length : null,
+    despacho: mediana(despacho),
+    despachoAcima: despacho.length ? despacho.filter((m) => m > VERMELHO_DESPACHO).length / despacho.length : null,
+    despachoN: despacho.length,
+  };
+}
+
+function analisarCanais(linhas, tipos) {
+  const soSemPreparo = (r) => (r.itens || []).length > 0 && r.itens.every((i) => i.sem_preparo);
+  const validos = linhas.filter((r) => !r.cancelado && !soSemPreparo(r))
+    .map((r) => ({ ...r, grupo: grupoDoPedido(r, tipos) }));
+  const total = Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, medirGrupo(validos.filter((r) => r.grupo === g.chave))]));
+  const dias = [...new Set(validos.map((r) => r.dia))].sort().reverse();
+  const porNoite = dias.map((dia) => {
+    const doDia = validos.filter((r) => r.dia === dia);
+    return { dia, grupos: Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, medirGrupo(doDia.filter((r) => r.grupo === g.chave))])) };
+  });
+  const entrega = validos.filter((r) => r.grupo !== "salao");
+  return { total, porNoite, despachoDelivery: medirGrupo(entrega).despacho };
+}
+
+// Tipo de cada pedido (delivery, retirada, mesa) vem do pedido completo.
+async function buscarTiposPedido(inicio, fim) {
+  const mapa = {};
+  const passo = 1000;
+  for (let de = 0; de < 20000; de += passo) {
+    const { data, error } = await supabase.from("pedidos_cache")
+      .select("id, tipo:payload->>order_type")
+      .gte("dia", somarDias(inicio, -1)).lte("dia", somarDias(fim, 1))
+      .order("id").range(de, de + passo - 1);
+    if (error || !data) break;
+    for (const r of data) if (r.tipo) mapa[String(r.id)] = r.tipo;
+    if (data.length < passo) break;
+  }
+  return mapa;
+}
+
+function corPct(v, bom, medio) {
+  if (v === null || v === undefined) return "#8A8778";
+  return v >= bom ? "#2F8F5B" : v >= medio ? "#B7791F" : "#C4432B";
+}
+function corAcima(v) {
+  if (v === null || v === undefined) return "#8A8778";
+  return v <= 0.1 ? "#2F8F5B" : v <= 0.25 ? "#B7791F" : "#C4432B";
+}
+function corMin(v, vermelho) {
+  if (v === null || v === undefined) return "#8A8778";
+  return v > vermelho ? "#C4432B" : v > vermelho / 2 ? "#B7791F" : "#2F8F5B";
+}
+function fmtPct(v) { return v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`; }
+function fmtMin(v) { return v === null || v === undefined ? "—" : `${min1(v)} min`; }
+
+function Indicador({ label, valor, cor, nota }) {
+  return (
+    <div style={{ background: "#FBF8F0", borderRadius: 9, padding: "10px 12px" }}>
+      <div style={{ fontSize: 12, color: "#6B6558" }}>{label}</div>
+      <div style={{ fontSize: 20, fontWeight: 700, color: cor || "#2B2A26", fontVariantNumeric: "tabular-nums" }}>{valor}</div>
+      {nota && <div style={{ fontSize: 11, color: "#8A8778" }}>{nota}</div>}
+    </div>
+  );
+}
+
+function SalaoDelivery({ c }) {
+  const s = c.total.salao;
+  const linhaDelivery = (g) => {
+    const m = c.total[g.chave];
+    return (
+      <tr key={g.chave}>
+        <td style={{ ...td, fontWeight: 700 }}>{g.label}<div style={{ fontSize: 11, color: "#8A8778", fontWeight: 400 }}>{g.nota}</div></td>
+        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corPct(m.pct, 0.9, 0.7) }}>{m.comPronto} de {m.fluxo} · {fmtPct(m.pct)}</td>
+        <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, VERMELHO_PREPARO) }}>{fmtMin(m.preparo)}</td>
+        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
+        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corMin(m.despacho, VERMELHO_DESPACHO) }}>{fmtMin(m.despacho)}</td>
+      </tr>
+    );
+  };
+  return (
+    <>
+      <div style={{ ...cardStyle, marginBottom: 12 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          <span style={{ fontSize: 15, fontWeight: 800 }}>Salão</span>
+          <span style={{ fontSize: 12, color: "#6B6558" }}>pronto = entregue (bateu o sino, foi pra mesa)</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+          <Indicador label={'"Pronto" marcado'} valor={`${s.comPronto} de ${s.fluxo} · ${fmtPct(s.pct)}`} cor={corPct(s.pct, 0.9, 0.7)} nota="meta: 90%" />
+          <Indicador label="Aceito → pronto" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, VERMELHO_PREPARO)} nota="mediana" />
+          <Indicador label={`Acima de ${VERMELHO_PREPARO} min`} valor={fmtPct(s.acima)} cor={corAcima(s.acima)} nota="vermelho do SLA" />
+        </div>
+        {s.semKds > 0 && (
+          <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
+            {s.semKds} {s.semKds === 1 ? "comanda lançada já fechada no caixa não passa" : "comandas lançadas já fechadas no caixa não passam"} pelo KDS e {s.semKds === 1 ? "fica" : "ficam"} fora da conta.
+          </div>
+        )}
+      </div>
+
+      <div style={{ ...cardStyle, marginBottom: 12 }}>
+        <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 6 }}>Delivery</div>
+        <table style={tabela}>
+          <thead>
+            <tr>
+              <th style={th}></th>
+              <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
+              <th style={{ ...th, textAlign: "right" }}>Aceito → pronto</th>
+              <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
+              <th style={{ ...th, textAlign: "right" }}>Pronto → saiu</th>
+            </tr>
+          </thead>
+          <tbody>{GRUPOS_CANAL.filter((g) => g.chave !== "salao").map(linhaDelivery)}</tbody>
+        </table>
+        <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
+          Pronto → saiu: vermelho acima de {VERMELHO_DESPACHO} min. Só entra pedido de delivery; salão e retirada não contam aqui.
+        </div>
+      </div>
+
+      {c.porNoite.length > 1 && (
+        <div style={{ ...cardStyle, marginBottom: 12 }}>
+          <div style={rotulo}>Noite a noite · salão e delivery</div>
+          <table style={tabela}>
+            <thead>
+              <tr>
+                <th style={th}>Noite</th>
+                <th style={th}></th>
+                <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
+                <th style={{ ...th, textAlign: "right" }}>Aceito → pronto</th>
+                <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
+                <th style={{ ...th, textAlign: "right" }}>Pronto → saiu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {c.porNoite.flatMap((n) => GRUPOS_CANAL.filter((g) => n.grupos[g.chave].pedidos > 0).map((g, i) => {
+                const m = n.grupos[g.chave];
+                return (
+                  <tr key={`${n.dia}-${g.chave}`}>
+                    <td style={{ ...td, fontWeight: 700 }}>{i === 0 ? `${diaDaSemana(n.dia)} ${dataCurta(n.dia)}` : ""}</td>
+                    <td style={td}>{g.label}</td>
+                    <td style={{ ...td, textAlign: "right", color: corPct(m.pct, 0.9, 0.7), fontWeight: 700 }}>{m.fluxo ? `${m.comPronto} de ${m.fluxo} · ${fmtPct(m.pct)}` : "—"}</td>
+                    <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, VERMELHO_PREPARO) }}>{fmtMin(m.preparo)}</td>
+                    <td style={{ ...td, textAlign: "right", color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
+                    <td style={{ ...td, textAlign: "right", color: g.chave === "salao" ? "#8A8778" : corMin(m.despacho, VERMELHO_DESPACHO) }}>
+                      {g.chave === "salao" ? "não se aplica" : fmtMin(m.despacho)}
+                    </td>
+                  </tr>
+                );
+              }))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
 function Analise({ setores, editar, aoMapear }) {
   const [periodo, setPeriodo] = useState("7");
   const [linhas, setLinhas] = useState([]);
   const [entregas, setEntregas] = useState([]);
   const [escalados, setEscalados] = useState([]);
   const [pessoas, setPessoas] = useState([]);
+  const [tipos, setTipos] = useState({});
   const [falta238, setFalta238] = useState(false);
   const [recarga, setRecarga] = useState(0);
   const [verExplicacao, setVerExplicacao] = useState(true);
@@ -426,13 +631,15 @@ function Analise({ setores, editar, aoMapear }) {
     setCarregando(true);
     setErro("");
     (async () => {
-      const [{ data, error }, ent, esc, pes] = await Promise.all([
+      const [{ data, error }, ent, esc, pes, tip] = await Promise.all([
         supabase.rpc("desempenho_cardapioweb", { p_inicio: inicio, p_fim: fim }),
         supabase.rpc("desempenho_entregas", { p_inicio: inicio, p_fim: fim }),
         supabase.rpc("desempenho_escalados", { p_inicio: inicio, p_fim: fim }),
         supabase.from("pessoas").select("id, nome").eq("ativo", true).order("nome"),
+        buscarTiposPedido(inicio, fim),
       ]);
       if (!vivo) return;
+      setTipos(tip || {});
       setFalta238(!!(ent.error || esc.error));
       setEntregas(ent.data || []);
       setEscalados(esc.data || []);
@@ -450,6 +657,7 @@ function Analise({ setores, editar, aoMapear }) {
 
   const a = useMemo(() => analisar(linhas, setores), [linhas, setores]);
   const ent = useMemo(() => analisarEntrega(linhas, entregas), [linhas, entregas]);
+  const canais = useMemo(() => analisarCanais(linhas, tipos), [linhas, tipos]);
 
   // Quem estava em cada estação: {estacao: {nome: noites}} e {dia: {estacao: [nomes]}}
   const { noitesPorPessoa, escalaDaNoite, diasComEscala } = useMemo(() => {
@@ -502,6 +710,9 @@ function Analise({ setores, editar, aoMapear }) {
         </div>
       ) : (
         <>
+          {/* Salão × delivery: no salão o "pronto" já é a entrega. */}
+          <SalaoDelivery c={canais} />
+
           {/* Cobertura do "pronto": é ela que diz se o resto vale. */}
           <div style={{ ...cardStyle, marginBottom: 12,
                         ...(pouco ? { background: "#FBF3D9", borderColor: "#E8D48A" } : { background: "#EAF6EF", borderColor: "#BFE0CE" }) }}>
@@ -545,7 +756,7 @@ function Analise({ setores, editar, aoMapear }) {
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
               <Etapa label="1 · Chegou → aceito" valor={a.etapas.aceitar} nota="quem aceita: o caixa" />
               <Etapa label="2 · Aceito → pronto" valor={a.etapas.cozinha} nota="preparo nas estações" />
-              <Etapa label="3 · Pronto → saiu" valor={ent.esperando ?? a.etapas.esperando} nota="esperando o entregador" />
+              <Etapa label="3 · Pronto → saiu" valor={ent.esperando ?? canais.despachoDelivery} nota="esperando o entregador · só delivery" />
               <Etapa label="4 · Saiu → entregue" valor={ent.naRua} nota="na rua · entregador da casa" />
             </div>
             {verExplicacao && (
