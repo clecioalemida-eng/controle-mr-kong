@@ -1822,6 +1822,9 @@ function Conferencia({ documento, onVoltar }) {
   // pra frente sem ninguém pedir. E o boleto tem uma data impressa nele;
   // digitar essa data é mais curto que calcular quantos dias faltam.
   const [vencimentoBoleto, setVencimentoBoleto] = useState("");
+  // Boleto anexado ao documento (pedidos do e-mail): a IA lê o vencimento dele.
+  const anexoBoleto = Array.isArray(documento.anexos) ? documento.anexos.find((a) => a && a.tipo === "boleto") : null;
+  const [leituraBoleto, setLeituraBoleto] = useState(null); // null | "lendo" | "lido" | "erro"
   // A que MES esta despesa pertence.
   //
   // Ate 01/09/2026 nao existia esse campo, e o DRE decidia o mes pela data
@@ -1921,10 +1924,29 @@ function Conferencia({ documento, onVoltar }) {
     if (documento.parcelas?.[0]?.vencimento) {
       setVencimentoBoleto(documento.parcelas[0].vencimento);
       setPrazoAprendido(null);
+    } else if (anexoBoleto) {
+      // Pedido do e-mail (Brioche) com boleto anexado: o vencimento está
+      // impresso no boleto. A IA lê a data em vez de o painel adivinhar.
+      setFormaPagamento("boleto");
+      lerVencimentoDoBoleto();
     } else {
       sugerirVencimento();
     }
   }, [documento.id]);
+
+  const lerVencimentoDoBoleto = async () => {
+    setLeituraBoleto("lendo");
+    setPrazoAprendido(null);
+    try {
+      const { data, error } = await supabase.functions.invoke("ler-boleto", { body: { documento_id: documento.id } });
+      if (error || !data?.vencimento) throw new Error(error?.message || "sem data");
+      setVencimentoBoleto(data.vencimento);
+      setLeituraBoleto("lido");
+    } catch {
+      setLeituraBoleto("erro");
+      sugerirVencimento();
+    }
+  };
 
   // Pré-enche o vencimento olhando o último boleto DESTE fornecedor:
   // quantos dias houve entre a nota e o vencimento da última vez. Sem
@@ -2973,6 +2995,21 @@ function Conferencia({ documento, onVoltar }) {
                 desse mesmo fornecedor e sugere o mesmo intervalo. Se o
                 Serena sempre vence em 28 dias, no mês que vem já vem
                 preenchido — e continua sendo uma sugestão, não um fato. */}
+            {leituraBoleto === "lendo" && (
+              <div style={{ fontSize: 10, color: "#4C3E77", marginTop: 4, display: "flex", alignItems: "center", gap: 4 }}>
+                <Loader2 size={11} /> a IA está lendo o vencimento no boleto…
+              </div>
+            )}
+            {leituraBoleto === "lido" && (
+              <div style={{ fontSize: 10, color: "#2F7A4A", marginTop: 4 }}>
+                ✓ data lida do boleto anexado — confira se quiser
+              </div>
+            )}
+            {leituraBoleto === "erro" && (
+              <div style={{ fontSize: 10, color: "#C4432B", marginTop: 4 }}>
+                não consegui ler o boleto — abra o anexo e digite a data
+              </div>
+            )}
             {prazoAprendido && (
               <div style={{ fontSize: 10, color: "#4C3E77", marginTop: 4 }}>
                 sugerido: {prazoAprendido.dias} dias depois da nota, como no último boleto
