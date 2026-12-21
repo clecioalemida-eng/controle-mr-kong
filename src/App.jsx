@@ -28,15 +28,22 @@ function DashboardNoComercial(props) {
   return <Comercial {...props} abaInicial={props.abaInicial || "custos"} />;
 }
 
-// O Desempenho virou sub-abas de Comercial → Operação. O endereço
-// #desempenho abre lá, em "Tempo de cozinha". Quem tem Desempenho mas não
-// tem o Comercial continua com a tela própria, para não perder o acesso.
-function DesempenhoNoComercial(props) {
-  if (!props.perfil?.is_admin && !podeVer(props.permissoes, "comercial")) return <Desempenho {...props} />;
-  // #desempenho → Operação/Tempo de cozinha. Trocando de aba lá dentro, o
-  // endereço vira #desempenho/<aba>/<sub-aba>, e recarregar volta no lugar.
-  return <Comercial {...props} abaInicial={props.abaInicial || "operacao"}
-    subInicial={props.subInicial || (props.abaInicial ? null : "tempo")} />;
+// O Desempenho virou a aba Cozinha do Placar (21/12/2026; antes ficava em
+// Comercial → Operação). O endereço #desempenho leva para #gerente/cozinha.
+// Quem tem Desempenho mas não vê o Placar continua com a tela própria,
+// para não perder o acesso.
+const SUB_ANTIGO_COZINHA = { tempo: "analise", setores: "produtos", antes: "antes",
+                             analise: "analise", produtos: "produtos" };
+function DesempenhoNoPlacar(props) {
+  const vePlacar = !!props.perfil?.is_admin || podeVer(props.permissoes, "gerente");
+  const { onAbrirTela, abaInicial, subInicial } = props;
+  useEffect(() => {
+    if (!vePlacar || !onAbrirTela) return;
+    const sub = SUB_ANTIGO_COZINHA[subInicial] || SUB_ANTIGO_COZINHA[abaInicial] || "analise";
+    onAbrirTela("gerente", "cozinha", sub);
+  }, [vePlacar, onAbrirTela, abaInicial, subInicial]);
+  if (!vePlacar) return <Desempenho {...props} />;
+  return null;
 }
 
 const COMPONENTES_MODULO = {
@@ -48,7 +55,7 @@ const COMPONENTES_MODULO = {
   comercial: Comercial,
   sac: Sac,
   supply: SupplyChain,
-  desempenho: DesempenhoNoComercial,
+  desempenho: DesempenhoNoPlacar,
   crm: Crm,
   // Chave antiga "gerente": o endereço #gerente e a permissão continuam.
   gerente: Placar,
@@ -167,8 +174,8 @@ export default function App() {
     setPermissoes(perms);
     const { data: todosModulos } = await supabase.from("modulos").select("*").order("nome");
     setModulos((todosModulos || []).filter((m) => podeVer(perms, m.chave)
-      // O cartão Desempenho some para quem vê o Comercial: está em Comercial → Operação.
-      && !(m.chave === "desempenho" && (perfil.is_admin || podeVer(perms, "comercial")))));
+      // O cartão Desempenho some para quem vê o Placar: está em Placar → Cozinha.
+      && !(m.chave === "desempenho" && (perfil.is_admin || podeVer(perms, "gerente")))));
     setCarregandoModulos(false);
   }, [perfil]);
   const carregarPendentes = useCallback(async () => {
