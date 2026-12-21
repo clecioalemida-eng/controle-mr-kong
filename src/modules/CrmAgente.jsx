@@ -72,6 +72,7 @@ export default function CrmAgente({ permissoes }) {
       <Conhecimento lista={saber} editar={editar} onMudou={carregar} />
       <Comportamento cfg={cfg} editar={editar} onMudou={carregar} />
       <Avaliacoes cfg={cfg} editar={editar} onMudou={carregar} />
+      <AvisoAniversariantes cfg={cfg} editar={editar} onMudou={carregar} />
       <Testar />
       <Custo />
     </div>
@@ -746,6 +747,226 @@ function Avaliacoes({ cfg, editar, onMudou }) {
     </section>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Aviso de aniversariantes para a equipe (migração 259)
+//
+// Todo dia de loja aberta, no horário escolhido, o número oficial manda para
+// os celulares da equipe quem faz aniversário hoje. Segunda a loja fecha e os
+// de segunda vão no aviso de terça. Vai só para a equipe, nunca para cliente.
+// Sai como modelo de "utilidade" aprovado pela Meta (~R$ 0,04 por celular).
+// O número oficial não manda para ele mesmo: por isso o balcão e outro celular.
+// ---------------------------------------------------------------------------
+function telefoneDaLista(t) {
+  const so = String(t || "").replace(/\D/g, "").replace(/^0+/, "");
+  const semPais = so.startsWith("55") ? so.slice(2) : so;
+  return semPais.length === 10 || semPais.length === 11 ? `55${semPais}` : null;
+}
+
+function AvisoAniversariantes({ cfg, editar, onMudou }) {
+  const temColunas = cfg && "aviso_aniv_ligado" in cfg;
+  const [ligado, setLigado] = useState(!!cfg?.aviso_aniv_ligado);
+  const [hora, setHora] = useState(String(cfg?.aviso_aniv_hora || "16:00").slice(0, 5));
+  const [celulares, setCelulares] = useState(
+    Array.isArray(cfg?.aviso_aniv_celulares) ? cfg.aviso_aniv_celulares : [],
+  );
+  const [novoNome, setNovoNome] = useState("");
+  const [novoTel, setNovoTel] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [ocupado, setOcupado] = useState("");
+  const [msg, setMsg] = useState(null); // { ok, texto }
+
+  if (!temColunas) {
+    return (
+      <section style={cardStyle}>
+        <div style={tituloSecao}>🎂 Aviso de aniversariantes</div>
+        <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0 }} />Falta rodar a migração 259 no Supabase.</div>
+      </section>
+    );
+  }
+
+  const status = cfg.aviso_aniv_modelo_status;
+  const ultimo = cfg.aviso_aniv_ultimo;
+
+  const adicionar = () => {
+    const tel = telefoneDaLista(novoTel);
+    if (!tel) { setMsg({ ok: false, texto: "Telefone estranho. Escreva com DDD, ex.: 64 99999-0000." }); return; }
+    if (tel === "5564992468524") {
+      setMsg({ ok: false, texto: "Esse é o número oficial: ele não consegue mandar mensagem para ele mesmo." });
+      return;
+    }
+    if (celulares.some((c) => telefoneDaLista(c.telefone) === tel)) { setMsg({ ok: false, texto: "Esse celular já está na lista." }); return; }
+    setCelulares([...celulares, { nome: novoNome.trim() || "Equipe", telefone: tel }]);
+    setNovoNome("");
+    setNovoTel("");
+    setMsg(null);
+  };
+
+  const salvar = async () => {
+    setSalvando(true);
+    setMsg(null);
+    const { error } = await supabase.from("agente_config").update({
+      aviso_aniv_ligado: ligado,
+      aviso_aniv_hora: /^\d{2}:\d{2}$/.test(hora) ? hora : "16:00",
+      aviso_aniv_celulares: celulares,
+      atualizado_em: new Date().toISOString(),
+    }).eq("id", 1);
+    setSalvando(false);
+    if (error) { setMsg({ ok: false, texto: error.message }); return; }
+    setMsg({ ok: true, texto: ligado && status !== "aprovado"
+      ? "Salvo. O aviso começa a sair quando a Meta aprovar o modelo."
+      : "Salvo." });
+    onMudou();
+  };
+
+  const chamar = async (acao, rotulo) => {
+    setOcupado(acao);
+    setMsg(null);
+    const { data, error } = await supabase.functions.invoke("whatsapp-agente", { body: { acao } });
+    setOcupado("");
+    if (error) { setMsg({ ok: false, texto: await lerErroDaFuncao(error) }); return null; }
+    if (rotulo) setMsg({ ok: true, texto: rotulo(data) });
+    onMudou();
+    return data;
+  };
+
+  const nomeStatus = {
+    aprovado: { texto: "Aprovado", cor: "#1F5134" },
+    pendente: { texto: "Esperando a Meta aprovar", cor: "#854F0B" },
+    rejeitado: { texto: "Recusado pela Meta", cor: "#8A2E1F" },
+  }[status] || { texto: "Ainda não foi mandado para a Meta", cor: "#8A8778" };
+
+  const quandoUltimo = ultimo?.em
+    ? new Date(ultimo.em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+    : null;
+  const entregues = (ultimo?.resultado || []).filter((r) => r.ok).length;
+  const falhas = (ultimo?.resultado || []).filter((r) => !r.ok);
+
+  return (
+    <section style={cardStyle}>
+      <div style={tituloSecao}>🎂 Aviso de aniversariantes</div>
+      <div style={{ display: "grid", gap: 14 }}>
+        <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13.5, color: "#22231F" }}>
+          <input type="checkbox" checked={ligado} disabled={!editar} onChange={(e) => setLigado(e.target.checked)} style={{ marginTop: 3 }} />
+          <span>
+            Mandar para a equipe quem faz aniversário hoje
+            <span style={{ display: "block", fontSize: 12, color: "#8A8778" }}>
+              Todo dia de loja aberta, pelo número oficial. Segunda a loja fecha: os de segunda vão no aviso de terça. Dia sem aniversariante não manda nada. Cliente nenhum recebe este aviso.
+            </span>
+          </span>
+        </label>
+
+        <div style={{ width: 170 }}>
+          <label htmlFor="aniv-hora" style={rotulo}>Horário do aviso</label>
+          <input id="aniv-hora" type="time" value={hora} disabled={!editar}
+            onChange={(e) => setHora(e.target.value)} style={{ ...inputStyle, width: 120 }} />
+        </div>
+
+        <div>
+          <div style={rotulo}>Celulares que recebem</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {celulares.length === 0 && <span style={{ fontSize: 12.5, color: "#8A8778" }}>Nenhum celular ainda.</span>}
+            {celulares.map((c, i) => (
+              <span key={`${c.telefone}-${i}`} style={chipCelular}>
+                <b>{c.nome}</b> · {telefoneBonito(c.telefone)}
+                {editar && (
+                  <button onClick={() => setCelulares(celulares.filter((_, j) => j !== i))}
+                    aria-label={`Tirar ${c.nome}`} style={{ ...btnGhost, padding: "0 2px", color: "#8A2E1F" }}>
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          {editar && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, alignItems: "flex-end" }}>
+              <div>
+                <label htmlFor="aniv-nome" style={rotulo}>Nome</label>
+                <input id="aniv-nome" value={novoNome} onChange={(e) => setNovoNome(e.target.value)}
+                  placeholder="Ex.: Clécio" style={{ ...inputStyle, width: 140 }} />
+              </div>
+              <div>
+                <label htmlFor="aniv-tel" style={rotulo}>Celular com DDD</label>
+                <input id="aniv-tel" value={novoTel} inputMode="tel" onChange={(e) => setNovoTel(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") adicionar(); }}
+                  placeholder="64 99999-0000" style={{ ...inputStyle, width: 160 }} />
+              </div>
+              <button onClick={adicionar} style={btnSecondary}><Plus size={14} /> Adicionar</button>
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: "#8A8778", marginTop: 6 }}>
+            O número oficial (64) 99246-8524 não entra: ele não manda mensagem para ele mesmo. Cada aviso custa uns R$ 0,04 por celular.
+          </div>
+        </div>
+
+        <div style={{ background: "#F7F4EC", borderRadius: 10, padding: "10px 12px", fontSize: 13, color: "#22231F", display: "grid", gap: 6 }}>
+          <div>
+            <b>Modelo na Meta:</b> <span style={{ color: nomeStatus.cor, fontWeight: 700 }}>{nomeStatus.texto}</span>
+            {status === "rejeitado" && cfg.aviso_aniv_modelo_motivo && <span> ({cfg.aviso_aniv_modelo_motivo})</span>}
+          </div>
+          <div style={{ fontSize: 12, color: "#5E5C52" }}>
+            “Aviso do painel Mr. Kong 🎂 Aniversariantes de hoje, terça 22/12 (2): Ana Souza (64) 99999-0000, VIP, 31 anos · Pedro Lima (64) 98888-0000, perdido. A lista completa está no CRM do painel.”
+          </div>
+          {quandoUltimo && (
+            <div style={{ fontSize: 12.5 }}>
+              <b>Último aviso:</b> {quandoUltimo} · {ultimo.total
+                ? `${ultimo.total} aniversariante(s) · chegou em ${entregues} de ${(ultimo.resultado || []).length} celular(es)`
+                : "ninguém fazia aniversário, não mandou nada"}
+              {falhas.map((f) => (
+                <div key={f.celular} style={{ color: "#8A2E1F" }}>{telefoneBonito(f.celular)}: {f.erro}</div>
+              ))}
+            </div>
+          )}
+          {editar && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {(!status || status === "rejeitado") && (
+                <button onClick={() => chamar("aniv_criar_modelo", (d) => d?.status === "aprovado"
+                  ? "A Meta já aprovou o modelo."
+                  : "Modelo enviado. A Meta costuma aprovar em minutos; o painel confere sozinho.")}
+                  disabled={!!ocupado} style={btnSecondary}>
+                  {ocupado === "aniv_criar_modelo" ? <Loader2 size={14} /> : <Send size={14} />} Mandar modelo para a Meta aprovar
+                </button>
+              )}
+              {status === "pendente" && (
+                <button onClick={() => chamar("aniv_status_modelo", (d) => (d?.status === "aprovado"
+                  ? "Aprovado pela Meta." : d?.status === "rejeitado" ? "A Meta recusou o modelo." : "Ainda esperando a Meta."))}
+                  disabled={!!ocupado} style={btnSecondary}>
+                  {ocupado === "aniv_status_modelo" ? <Loader2 size={14} /> : <CheckCircle2 size={14} />} Conferir aprovação
+                </button>
+              )}
+              {status === "aprovado" && (
+                <button onClick={() => chamar("aniv_teste", (d) => {
+                  const r = d?.resultado || [];
+                  const ok = r.filter((x) => x.ok).length;
+                  return `Teste mandado: chegou em ${ok} de ${r.length} celular(es)${d?.total ? ` (${d.total} aniversariante(s) hoje)` : " (ninguém faz aniversário hoje)"}.`;
+                })} disabled={!!ocupado} style={btnSecondary}>
+                  {ocupado === "aniv_teste" ? <Loader2 size={14} /> : <Send size={14} />} Mandar um teste agora
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {msg && (
+          <div style={{ fontSize: 13, color: msg.ok ? "#1F5134" : "#8A2E1F" }}>{msg.texto}</div>
+        )}
+        {editar && (
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <button onClick={salvar} disabled={salvando} style={btnPrimary}>
+              {salvando ? <Loader2 size={14} /> : <Save size={14} />} Salvar aviso
+            </button>
+            <span style={{ fontSize: 12, color: "#8A8778" }}>Adicionou ou tirou celular? Salve para valer.</span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const chipCelular = {
+  display: "inline-flex", alignItems: "center", gap: 6, background: "#F7F4EC", border: "1px solid #E8E2D2",
+  borderRadius: 999, padding: "4px 6px 4px 10px", fontSize: 12.5, color: "#22231F",
+};
 
 function Custo() {
   const [dados, setDados] = useState(null);
