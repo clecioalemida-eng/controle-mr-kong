@@ -1015,6 +1015,169 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
 // ---------------------------------------------------------------------------
 // Aba Metas
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Faturamento mês a mês (migração 272)
+//
+// A meta de faturamento varia de mês a mês; as de tempo são fixas. Aqui o
+// administrador preenche o ano inteiro. Pedidos e entregas por noite
+// acompanham na mesma proporção da meta-base — quem calcula é o banco
+// (placar_salvar_faturamento_mes), pra tela e Placar nunca discordarem.
+// Mês que já passou fica travado.
+// ---------------------------------------------------------------------------
+const NOMES_MES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+function lerReais(bruto) {
+  const t = String(bruto ?? "").replace(/[R$\s]/g, "");
+  const texto = t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t.replace(/\.(?=\d{3}(\D|$))/g, "");
+  const v = Number(texto);
+  return texto === "" || Number.isNaN(v) ? null : v;
+}
+function MetasDoAno({ isAdmin }) {
+  const anoAtual = Number(noiteDeHoje().slice(0, 4));
+  const [ano, setAno] = useState(() => (Number(noiteDeHoje().slice(5, 7)) === 12 ? anoAtual + 1 : anoAtual));
+  const [linhas, setLinhas] = useState(null);
+  const [form, setForm] = useState({});
+  const [erro, setErro] = useState(null);
+  const [aviso, setAviso] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+
+  const carregar = useCallback(async () => {
+    setErro(null);
+    const { data, error } = await supabase.rpc("placar_metas_ano", { p_ano: ano });
+    if (error) {
+      setErro(/placar_metas_ano/.test(error.message || "") ? "Falta rodar a migração 272 no Supabase (SQL Editor)." : error.message);
+      setLinhas([]);
+      return;
+    }
+    setLinhas(data || []);
+    setForm(Object.fromEntries((data || []).map((l) => [l.mes, l.faturamento == null ? "" : brl(l.faturamento)])));
+  }, [ano]);
+  useEffect(() => { setLinhas(null); setAviso(null); carregar(); }, [carregar]);
+
+  // Prévia enquanto digita: a mesma proporção que o banco usa ao salvar.
+  const proporcao = (l, valor, campo) => {
+    if (!valor || !Number(l.faturamento) || l[campo] == null) return null;
+    if (Number(l.faturamento) === valor) return Number(l[campo]);
+    return Math.round(Number(l[campo]) * valor / Number(l.faturamento));
+  };
+
+  async function salvar() {
+    setSalvando(true); setErro(null); setAviso(null);
+    let mudou = 0;
+    for (const l of linhas || []) {
+      if (l.fechado) continue;
+      const v = lerReais(form[l.mes]);
+      if (v === null || v <= 0) { setErro(`Confira ${NOMES_MES[Number(l.mes.slice(5, 7)) - 1]}: valor vazio ou inválido.`); setSalvando(false); return; }
+      if (Number(l.faturamento) === v) continue;
+      const { error } = await supabase.rpc("placar_salvar_faturamento_mes", { p_mes: l.mes, p_valor: v });
+      if (error) { setErro(error.message); setSalvando(false); return; }
+      mudou += 1;
+    }
+    setSalvando(false);
+    setAviso(mudou ? `${mudou} ${mudou === 1 ? "mês salvo" : "meses salvos"}.` : "Nada mudou.");
+    carregar();
+  }
+
+  function repetir() {
+    const v = window.prompt("Valor para repetir em todos os meses abertos (R$):");
+    if (v == null) return;
+    const n = lerReais(v);
+    if (n === null || n <= 0) { setErro("Valor inválido."); return; }
+    setForm((f) => Object.fromEntries(Object.entries(f).map(([mes, atual]) => {
+      const l = linhas.find((x) => x.mes === mes);
+      return [mes, l && !l.fechado ? brl(n) : atual];
+    })));
+  }
+
+  const valores = (linhas || []).map((l) => (l.fechado ? Number(l.faturamento || 0) : (lerReais(form[l.mes]) || 0)));
+  const totalAno = valores.reduce((a, b) => a + b, 0);
+  const sem1 = valores.slice(0, 6).reduce((a, b) => a + b, 0);
+  const sem2 = valores.slice(6).reduce((a, b) => a + b, 0);
+  const totalAnterior = (linhas || []).reduce((a, l) => a + Number(l.realizado_ano_anterior || 0), 0);
+  const th2 = { textAlign: "right", fontWeight: 600, color: "#8A8778", fontSize: 11.5, padding: "6px 4px" };
+  const td2 = { textAlign: "right", padding: "6px 4px", fontVariantNumeric: "tabular-nums" };
+
+  return (
+    <div style={{ ...cardStyle, padding: "12px 14px", marginBottom: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ fontWeight: 800, fontSize: 14.5 }}>Faturamento mês a mês</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button onClick={() => setAno((a) => a - 1)} style={iconBtn} aria-label="Ano anterior"><ChevronLeft size={16} /></button>
+          <b style={{ fontSize: 14, minWidth: 40, textAlign: "center" }}>{ano}</b>
+          <button onClick={() => setAno((a) => a + 1)} style={iconBtn} aria-label="Próximo ano"><ChevronRight size={16} /></button>
+        </div>
+      </div>
+      <div style={{ fontSize: 12, color: "#8A8778", margin: "4px 0 8px" }}>
+        Pedidos e entregas por noite acompanham o faturamento na mesma proporção. Mês que já passou fica travado.
+      </div>
+      {linhas === null ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13 }}><Loader2 size={16} className="spin" /> Carregando…</div>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 520 }}>
+            <thead>
+              <tr>
+                <th style={{ ...th2, textAlign: "left" }}>Mês</th>
+                <th style={th2}>Meta de faturamento</th>
+                <th style={th2}>Faturou</th>
+                <th style={th2}>Mesmo mês {ano - 1}</th>
+                <th style={th2}>Pedidos/noite</th>
+                <th style={th2}>Entregas/noite</th>
+              </tr>
+            </thead>
+            <tbody>
+              {linhas.map((l, i) => {
+                const v = l.fechado ? Number(l.faturamento) : lerReais(form[l.mes]);
+                const ped = l.fechado ? l.pedidos_noite : proporcao(l, v, "pedidos_noite");
+                const ent = l.fechado ? l.entregas_noite : proporcao(l, v, "entregas_noite");
+                const bateu = l.realizado != null && l.faturamento != null ? Number(l.realizado) >= Number(l.faturamento) : null;
+                return (
+                  <tr key={l.mes} style={{ borderTop: i === 6 ? "2px solid #E8E2D2" : "1px solid #F0EBDD" }}>
+                    <td style={{ ...td2, textAlign: "left", fontWeight: 700, color: l.fechado ? "#8A8778" : "#22231F" }}>{NOMES_MES[i]}</td>
+                    <td style={td2}>
+                      {isAdmin && !l.fechado ? (
+                        <input value={form[l.mes] ?? ""} inputMode="decimal"
+                          onChange={(e) => setForm((f) => ({ ...f, [l.mes]: e.target.value }))}
+                          style={{ width: 120, border: "1px solid #E8E2D2", borderRadius: 8, padding: "5px 8px", fontSize: 13, textAlign: "right", fontFamily: "inherit" }} />
+                      ) : (
+                        <span style={{ color: l.fechado ? "#8A8778" : undefined }}>{l.faturamento != null ? brl(l.faturamento) : "—"}</span>
+                      )}
+                    </td>
+                    <td style={{ ...td2, fontWeight: 700, color: bateu === null ? "#8A8778" : bateu ? "#2F8F5B" : "#C4432B" }}>
+                      {l.realizado != null ? brl(l.realizado) : "—"}
+                    </td>
+                    <td style={{ ...td2, color: "#8A8778" }}>{l.realizado_ano_anterior != null ? brl(l.realizado_ano_anterior) : "—"}</td>
+                    <td style={td2}>{ped ?? "—"}</td>
+                    <td style={td2}>{ent ?? "—"}</td>
+                  </tr>
+                );
+              })}
+              <tr style={{ borderTop: "2px solid #E8E2D2" }}>
+                <td style={{ ...td2, textAlign: "left", fontWeight: 800 }}>Ano</td>
+                <td style={{ ...td2, fontWeight: 800 }}>{brl(totalAno)}</td>
+                <td style={td2}></td>
+                <td style={{ ...td2, color: "#8A8778" }}>{totalAnterior ? brl(totalAnterior) : "—"}</td>
+                <td colSpan={2} style={{ ...td2, fontSize: 11.5, color: "#8A8778" }}>1º sem. {brl(sem1)} · 2º sem. {brl(sem2)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      {isAdmin && linhas && linhas.some((l) => !l.fechado) && (
+        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
+          <button onClick={salvar} disabled={salvando} style={{ ...botao1, opacity: salvando ? 0.6 : 1 }}>
+            {salvando ? "Salvando…" : `Salvar ${ano}`}
+          </button>
+          <button onClick={repetir} style={{ ...botao1, background: "#FFFFFF", color: "#22231F", border: "1px solid #E8E2D2" }}>
+            Repetir um valor nos meses abertos
+          </button>
+          {aviso && <span style={{ fontSize: 12.5, color: "#0F6E56" }}>{aviso}</span>}
+        </div>
+      )}
+      {erro && <div style={{ fontSize: 12.5, color: "#A32D2D", marginTop: 8 }}>{erro}</div>}
+    </div>
+  );
+}
+
 function AbaMetas({ perfil, lista = META_INFO, rpcMetas = "placar_resumo", compacto = false }) {
   const isAdmin = !!perfil?.is_admin;
   const [metas, setMetas] = useState(null);
@@ -1068,6 +1231,7 @@ function AbaMetas({ perfil, lista = META_INFO, rpcMetas = "placar_resumo", compa
 
   return (
     <>
+      {!compacto && <MetasDoAno isAdmin={isAdmin} />}
       <div style={{ ...cardStyle, padding: "6px 14px" }}>
         {lista.filter(([k]) => metas[k] != null).map(([chave, nome, un]) => (
           <div key={chave} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F0EBDD", fontSize: 13, gap: 10 }}>
