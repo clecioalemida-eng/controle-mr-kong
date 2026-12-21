@@ -442,6 +442,7 @@ export default function NotasFiscais() {
   const [busca, setBusca] = useState("");
   // Diário do e-mail do financeiro (migração 258). null = migração não rodou.
   const [emails, setEmails] = useState(null);
+  const [boletos, setBoletos] = useState([]);   // boletos do e-mail (migração 274)
   const [verEmails, setVerEmails] = useState(false);
   const [mexendoEmail, setMexendoEmail] = useState(null);   // id da nota "só PDF" sendo lida/ignorada
   const [revertendo, setRevertendo] = useState(null); // id da nota sendo revertida
@@ -530,7 +531,9 @@ export default function NotasFiscais() {
       .not("status", "in", "(confirmado,ignorado)")
       .order("criado_em", { ascending: false }).limit(60);
     if (error) setErro(error.message);
-    setDocumentos(data || []);
+    // Boleto não é nota: fica numa lista própria e vai pra Contas a pagar.
+    setDocumentos((data || []).filter((d) => d.status !== "email_boleto"));
+    setBoletos((data || []).filter((d) => d.status === "email_boleto"));
     {
       const { data: dEm, error: eEm } = await supabase.from("emails_notas")
         .select("email_id, recebido_em, de, assunto, anexos, resultado")
@@ -1204,6 +1207,10 @@ export default function NotasFiscais() {
         </div>
       )}
 
+      {!carregando && boletos.length > 0 && (
+        <BoletosEmail boletos={boletos} onMudou={() => carregar()} onExcluir={excluirDocumento} />
+      )}
+
       {/* Triagem (05/12/2026): separa as pendentes em prontas, falta pouco
           e olhe antes, e confirma as prontas daqui mesmo. */}
       {!carregando && (
@@ -1274,6 +1281,15 @@ export default function NotasFiscais() {
                 <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                   <button onClick={() => ignorarDoEmail(d)} disabled={mexendoEmail === d.id}
                     style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>Ignorar</button>
+                  <button disabled={mexendoEmail === d.id} title="Não é nota: vai pra Boletos e os próximos desse remetente também"
+                    onClick={async () => {
+                      setMexendoEmail(d.id);
+                      const { error: eB } = await supabase.rpc("email_definir_destino", { p_documento: d.id, p_destino: "boleto" });
+                      setMexendoEmail(null);
+                      if (eB) setErro(/email_definir_destino/.test(eB.message || "") ? "Falta rodar a migração 274 no Supabase." : eB.message);
+                      else carregar();
+                    }}
+                    style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>É boleto</button>
                   <button onClick={() => lerPdfDoEmail(d)} disabled={mexendoEmail === d.id}
                     style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12, background: "#22231F", color: "#F3EFE3", border: "none" }}>
                     {mexendoEmail === d.id ? "lendo…" : "Ler com IA"}
@@ -3503,3 +3519,165 @@ const linkBtn = { background: "none", border: "none", color: "#8A6A0F", fontSize
 const sectionLabel = { fontSize: 12, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: "#8A8778", marginBottom: 8 };
 const pill = { fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 999 };
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
+
+// ---------------------------------------------------------------------------
+// Boletos do e-mail (migração 274)
+//
+// Boleto e fatura não são nota de compra: não mexem no estoque. Aqui a IA
+// lê valor e vencimento, a pessoa confere e lança em Contas a pagar. A
+// conta do plano (DRE) é escolhida depois, na classificação de sempre.
+// ---------------------------------------------------------------------------
+function BoletosEmail({ boletos, onMudou, onExcluir }) {
+  const [aberto, setAberto] = useState(null);
+  const [form, setForm] = useState({});
+  const [lendo, setLendo] = useState(null);
+  const [salvando, setSalvando] = useState(null);
+  const [erroB, setErroB] = useState("");
+  const [aviso, setAviso] = useState("");
+
+  const remetenteDe = (d) => {
+    const m = String(d.email_de || "").match(/<([^>]+)>/);
+    return (m ? m[1] : String(d.email_de || "").replace(/"/g, "")).trim();
+  };
+  const hojeMes = () => new Date().toISOString().slice(0, 7);
+
+  const abrir = async (d) => {
+    setErroB(""); setAviso("");
+    if (aberto === d.id) { setAberto(null); return; }
+    setAberto(d.id);
+    const venc = Array.isArray(d.parcelas) && d.parcelas[0]?.vencimento ? d.parcelas[0].vencimento : "";
+    setForm({
+      valor: d.valor_total ? String(d.valor_total).replace(".", ",") : "",
+      vencimento: venc,
+      competencia: (venc || d.data_documento || "").slice(0, 7) || hojeMes(),
+      descricao: "",
+      fornecedor: d.fornecedor || "",
+    });
+    if (d.valor_total && venc) return;            // já lido antes
+    setLendo(d.id);
+    const { data, error } = await supabase.functions.invoke("ler-boleto", { body: { documento_id: d.id } });
+    setLendo(null);
+    if (error || data?.error) {
+      const msg = error ? await extrairErroFuncao(error) : data.error;
+      setErroB(/not found|404|Failed to send/i.test(msg || "")
+        ? "A leitura por IA ainda não está instalada (Edge Function ler-boleto). Preencha à mão olhando o boleto."
+        : `Não consegui ler: ${msg}. Preencha à mão olhando o boleto.`);
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      valor: data.valor ? String(data.valor).replace(".", ",") : f.valor,
+      vencimento: data.vencimento || f.vencimento,
+      competencia: (data.vencimento || "").slice(0, 7) || f.competencia,
+      descricao: data.descricao || f.descricao,
+    }));
+  };
+
+  const lancar = async (d) => {
+    const valor = Number(String(form.valor || "").replace(/\./g, "").replace(",", "."));
+    if (!valor || valor <= 0) { setErroB("Informe o valor do boleto."); return; }
+    if (!form.vencimento) { setErroB("Informe o vencimento do boleto."); return; }
+    setSalvando(d.id); setErroB("");
+    const { error } = await supabase.rpc("lancar_boleto_email", {
+      p_documento: d.id, p_valor: valor, p_vencimento: form.vencimento,
+      p_competencia: form.competencia ? `${form.competencia}-01` : null,
+      p_descricao: form.descricao || null, p_fornecedor: form.fornecedor || null,
+    });
+    setSalvando(null);
+    if (error) { setErroB(error.message); return; }
+    setAviso(`Lançado em Contas a pagar: ${brl(valor)}, vence ${form.vencimento.split("-").reverse().join("/")}.`);
+    setAberto(null);
+    onMudou();
+  };
+
+  const destino = async (d, dest) => {
+    setSalvando(d.id); setErroB("");
+    const { error } = await supabase.rpc("email_definir_destino", { p_documento: d.id, p_destino: dest });
+    setSalvando(null);
+    if (error) { setErroB(error.message); return; }
+    setAberto(null);
+    onMudou();
+  };
+  const ignorarSo = async (d) => {
+    setSalvando(d.id);
+    const { error } = await supabase.from("documentos_compra").update({ status: "ignorado" }).eq("id", d.id);
+    setSalvando(null);
+    if (error) setErroB(error.message); else onMudou();
+  };
+
+  const campo = { border: "1px solid #E8E2D2", borderRadius: 8, padding: "7px 9px", fontSize: 13, fontFamily: "inherit", width: "100%", boxSizing: "border-box" };
+  const rot = { fontSize: 11, color: "#8A8778", marginBottom: 3 };
+
+  return (
+    <div style={{ ...cardStyle, marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 14, fontWeight: 800 }}>Boletos do e-mail · {boletos.length}</div>
+        <div style={{ fontSize: 11.5, color: "#8A8778" }}>boleto não mexe no estoque: vira conta a pagar</div>
+      </div>
+      {aviso && <div style={{ fontSize: 12.5, color: "#0F6E56", marginTop: 6 }}>{aviso}</div>}
+      {boletos.map((d) => {
+        const ab = aberto === d.id;
+        return (
+          <div key={d.id} style={{ borderTop: "1px solid #F0EBDD", marginTop: 10, paddingTop: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ flex: 1, minWidth: 180 }}>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>{d.fornecedor || remetenteDe(d) || "Remetente?"}</div>
+                <div style={{ fontSize: 11.5, color: "#8A8778" }}>
+                  {d.email_assunto ? `${d.email_assunto} · ` : ""}chegou {fmtDataHora(d.criado_em)}
+                  {d.valor_total ? ` · ${brl(d.valor_total)}` : ""}
+                </div>
+              </div>
+              {d.arquivo_path && (
+                <button onClick={() => abrirPreview((Array.isArray(d.anexos) && d.anexos.find((a) => a.tipo === "boleto")?.path) || d.arquivo_path)}
+                  style={ghostIconBtn} aria-label="Ver o boleto" title="Ver o boleto"><Eye size={16} /></button>
+              )}
+              <button onClick={() => ignorarSo(d)} disabled={salvando === d.id}
+                style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>Ignorar</button>
+              <button onClick={() => abrir(d)} disabled={salvando === d.id}
+                style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12, background: "#22231F", color: "#F3EFE3", border: "none" }}>
+                {ab ? "Fechar" : "Lançar em Contas a pagar"}
+              </button>
+              <button onClick={() => onExcluir(d)} style={{ ...ghostIconBtn, color: "#C4432B" }} aria-label="Excluir"><Trash2 size={16} /></button>
+            </div>
+            {ab && (
+              <div style={{ background: "#FBF8F0", borderRadius: 10, padding: 12, marginTop: 8 }}>
+                {lendo === d.id ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#8A8778" }}>
+                    <Loader2 size={15} /> A IA está lendo o boleto…
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 12, color: "#6B6558", marginBottom: 8 }}>Confira com o boleto (olhinho acima) e lance.</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+                      <div><div style={rot}>Valor (R$)</div>
+                        <input value={form.valor} inputMode="decimal" onChange={(e) => setForm((f) => ({ ...f, valor: e.target.value }))} style={campo} /></div>
+                      <div><div style={rot}>Vencimento</div>
+                        <input type="date" value={form.vencimento} onChange={(e) => setForm((f) => ({ ...f, vencimento: e.target.value }))} style={campo} /></div>
+                      <div><div style={rot}>Mês da despesa (DRE)</div>
+                        <input type="month" value={form.competencia} onChange={(e) => setForm((f) => ({ ...f, competencia: e.target.value }))} style={campo} /></div>
+                      <div><div style={rot}>Fornecedor</div>
+                        <input value={form.fornecedor} onChange={(e) => setForm((f) => ({ ...f, fornecedor: e.target.value }))} style={campo} /></div>
+                    </div>
+                    <div style={{ marginTop: 8 }}><div style={rot}>Descrição</div>
+                      <input value={form.descricao} placeholder="ex.: Internet dezembro" onChange={(e) => setForm((f) => ({ ...f, descricao: e.target.value }))} style={campo} /></div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+                      <button onClick={() => lancar(d)} disabled={salvando === d.id}
+                        style={{ ...btnSecondary, background: "#22231F", color: "#F3EFE3", border: "none" }}>
+                        {salvando === d.id ? "Lançando…" : "Lançar em Contas a pagar"}
+                      </button>
+                      <button onClick={() => destino(d, "nota")} disabled={salvando === d.id} style={{ ...btnSecondary, fontSize: 12 }}
+                        title="Volta pra conferência de notas, e os próximos desse remetente também">Não é boleto, é nota</button>
+                      <button onClick={() => destino(d, "ignorar")} disabled={salvando === d.id} style={{ ...btnSecondary, fontSize: 12, color: "#A32D2D" }}
+                        title="Some daqui e os próximos e-mails desse remetente não aparecem mais">Ignorar sempre {remetenteDe(d)}</button>
+                    </div>
+                  </>
+                )}
+                {erroB && <div style={{ fontSize: 12.5, color: "#A32D2D", marginTop: 8 }}>{erroB}</div>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
