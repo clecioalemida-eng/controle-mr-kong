@@ -1208,7 +1208,8 @@ export default function NotasFiscais() {
       )}
 
       {!carregando && boletos.length > 0 && (
-        <BoletosEmail boletos={boletos} onMudou={() => carregar()} onExcluir={excluirDocumento} />
+        <BoletosEmail boletos={boletos} onMudou={() => carregar()} onExcluir={excluirDocumento}
+          onCompraManual={() => setTela("manual")} />
       )}
 
       {/* Triagem (05/12/2026): separa as pendentes em prontas, falta pouco
@@ -3521,47 +3522,73 @@ const pill = { fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
 
 // ---------------------------------------------------------------------------
-// Boletos do e-mail (migração 274)
+// Boletos do e-mail (migrações 274 e 275)
 //
-// Boleto e fatura não são nota de compra: não mexem no estoque. Aqui a IA
-// lê valor e vencimento, a pessoa confere e lança em Contas a pagar. A
-// conta do plano (DRE) é escolhida depois, na classificação de sempre.
+// Regra: todo boleto vem de uma compra. Boleto não cria conta sozinho —
+// isso duplicava a conta que a nota já tinha criado. Aqui:
+//   1. a IA lê valor e vencimento;
+//   2. o painel mostra as compras do mesmo fornecedor; escolhida uma, o
+//      boleto fica anexado a ela e a conta dela ganha o vencimento;
+//   3. sem compra: registra a compra de serviço (internet, mensalidade —
+//      não mexe no estoque) ou abre a compra manual de insumo.
 // ---------------------------------------------------------------------------
-function BoletosEmail({ boletos, onMudou, onExcluir }) {
+function BoletosEmail({ boletos, onMudou, onExcluir, onCompraManual }) {
   const [aberto, setAberto] = useState(null);
   const [form, setForm] = useState({});
   const [lendo, setLendo] = useState(null);
   const [salvando, setSalvando] = useState(null);
   const [erroB, setErroB] = useState("");
   const [aviso, setAviso] = useState("");
+  const [candidatas, setCandidatas] = useState(null);   // compras do mesmo fornecedor
+  const [escolhida, setEscolhida] = useState(null);
+  const [semCompra, setSemCompra] = useState(false);     // "a compra não está aqui"
 
   const remetenteDe = (d) => {
     const m = String(d.email_de || "").match(/<([^>]+)>/);
     return (m ? m[1] : String(d.email_de || "").replace(/"/g, "")).trim();
   };
-  const hojeMes = () => new Date().toISOString().slice(0, 7);
+  const numero = (v) => Number(String(v || "").replace(/\./g, "").replace(",", "."));
+  const dataBR = (iso) => (iso ? String(iso).slice(0, 10).split("-").reverse().join("/") : "—");
+
+  const buscarCompras = async (d, valor) => {
+    setCandidatas(null);
+    const { data, error } = await supabase.rpc("boleto_compras_candidatas", { p_boleto: d.id, p_valor: valor || null });
+    if (error) {
+      setErroB(/boleto_compras_candidatas/.test(error.message || "") ? "Falta rodar a migração 275 no Supabase." : error.message);
+      setCandidatas([]);
+      return;
+    }
+    const lista = data || [];
+    setCandidatas(lista);
+    const aberta = lista.find((c) => c.conta_id || c.conta_status == null);
+    setEscolhida(lista.length && (lista[0].conta_id) ? lista[0].compra_id : null);
+    if (!lista.length) setSemCompra(true);
+    return aberta;
+  };
 
   const abrir = async (d) => {
-    setErroB(""); setAviso("");
+    setErroB(""); setAviso(""); setEscolhida(null); setSemCompra(false); setCandidatas(null);
     if (aberto === d.id) { setAberto(null); return; }
     setAberto(d.id);
     const venc = Array.isArray(d.parcelas) && d.parcelas[0]?.vencimento ? d.parcelas[0].vencimento : "";
-    setForm({
+    const base = {
       valor: d.valor_total ? String(d.valor_total).replace(".", ",") : "",
       vencimento: venc,
-      competencia: (venc || d.data_documento || "").slice(0, 7) || hojeMes(),
+      competencia: (venc || d.data_documento || new Date().toISOString()).slice(0, 7),
       descricao: "",
       fornecedor: d.fornecedor || "",
-    });
-    if (d.valor_total && venc) return;            // já lido antes
+    };
+    setForm(base);
+    if (d.valor_total && venc) { buscarCompras(d, d.valor_total); return; }
     setLendo(d.id);
     const { data, error } = await supabase.functions.invoke("ler-boleto", { body: { documento_id: d.id } });
     setLendo(null);
     if (error || data?.error) {
       const msg = error ? await extrairErroFuncao(error) : data.error;
       setErroB(/not found|404|Failed to send/i.test(msg || "")
-        ? "A leitura por IA ainda não está instalada (Edge Function ler-boleto). Preencha à mão olhando o boleto."
-        : `Não consegui ler: ${msg}. Preencha à mão olhando o boleto.`);
+        ? "A leitura por IA ainda não está instalada (Edge Function ler-boleto). Preencha valor e vencimento olhando o boleto."
+        : `Não consegui ler: ${msg}. Preencha valor e vencimento olhando o boleto.`);
+      buscarCompras(d, null);
       return;
     }
     setForm((f) => ({
@@ -3571,21 +3598,43 @@ function BoletosEmail({ boletos, onMudou, onExcluir }) {
       competencia: (data.vencimento || "").slice(0, 7) || f.competencia,
       descricao: data.descricao || f.descricao,
     }));
+    buscarCompras(d, data.valor || null);
   };
 
-  const lancar = async (d) => {
-    const valor = Number(String(form.valor || "").replace(/\./g, "").replace(",", "."));
-    if (!valor || valor <= 0) { setErroB("Informe o valor do boleto."); return; }
-    if (!form.vencimento) { setErroB("Informe o vencimento do boleto."); return; }
+  const conferirValorVenc = () => {
+    if (!form.vencimento) { setErroB("Informe o vencimento do boleto."); return false; }
+    return true;
+  };
+
+  const vincular = async (d) => {
+    if (!escolhida) { setErroB("Escolha de qual compra é este boleto."); return; }
+    if (!conferirValorVenc()) return;
     setSalvando(d.id); setErroB("");
-    const { error } = await supabase.rpc("lancar_boleto_email", {
-      p_documento: d.id, p_valor: valor, p_vencimento: form.vencimento,
-      p_competencia: form.competencia ? `${form.competencia}-01` : null,
-      p_descricao: form.descricao || null, p_fornecedor: form.fornecedor || null,
+    const valor = numero(form.valor);
+    const { data, error } = await supabase.rpc("vincular_boleto_compra", {
+      p_boleto: d.id, p_compra: escolhida, p_vencimento: form.vencimento, p_valor: valor || null,
     });
     setSalvando(null);
     if (error) { setErroB(error.message); return; }
-    setAviso(`Lançado em Contas a pagar: ${brl(valor)}, vence ${form.vencimento.split("-").reverse().join("/")}.`);
+    setAviso(typeof data === "string" ? data : "Boleto vinculado à compra.");
+    setAberto(null);
+    onMudou();
+  };
+
+  const registrarServico = async (d) => {
+    const valor = numero(form.valor);
+    if (!valor || valor <= 0) { setErroB("Informe o valor."); return; }
+    if (!conferirValorVenc()) return;
+    if (!String(form.descricao || "").trim()) { setErroB("Diga o que foi contratado (ex.: Internet dezembro)."); return; }
+    setSalvando(d.id); setErroB("");
+    const { error } = await supabase.rpc("registrar_compra_servico", {
+      p_boleto: d.id, p_valor: valor, p_vencimento: form.vencimento,
+      p_competencia: form.competencia ? `${form.competencia}-01` : null,
+      p_descricao: form.descricao, p_fornecedor: form.fornecedor || null,
+    });
+    setSalvando(null);
+    if (error) { setErroB(error.message); return; }
+    setAviso(`Compra de serviço registrada e lançada em Contas a pagar: ${brl(valor)}, vence ${dataBR(form.vencimento)}.`);
     setAberto(null);
     onMudou();
   };
@@ -3607,12 +3656,13 @@ function BoletosEmail({ boletos, onMudou, onExcluir }) {
 
   const campo = { border: "1px solid #E8E2D2", borderRadius: 8, padding: "7px 9px", fontSize: 13, fontFamily: "inherit", width: "100%", boxSizing: "border-box" };
   const rot = { fontSize: 11, color: "#8A8778", marginBottom: 3 };
+  const escuro = { ...btnSecondary, background: "#22231F", color: "#F3EFE3", border: "none" };
 
   return (
     <div style={{ ...cardStyle, marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800 }}>Boletos do e-mail · {boletos.length}</div>
-        <div style={{ fontSize: 11.5, color: "#8A8778" }}>boleto não mexe no estoque: vira conta a pagar</div>
+        <div style={{ fontSize: 11.5, color: "#8A8778" }}>todo boleto vem de uma compra</div>
       </div>
       {aviso && <div style={{ fontSize: 12.5, color: "#0F6E56", marginTop: 6 }}>{aviso}</div>}
       {boletos.map((d) => {
@@ -3634,11 +3684,12 @@ function BoletosEmail({ boletos, onMudou, onExcluir }) {
               <button onClick={() => ignorarSo(d)} disabled={salvando === d.id}
                 style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>Ignorar</button>
               <button onClick={() => abrir(d)} disabled={salvando === d.id}
-                style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12, background: "#22231F", color: "#F3EFE3", border: "none" }}>
-                {ab ? "Fechar" : "Lançar em Contas a pagar"}
+                style={{ ...escuro, padding: "6px 10px", fontSize: 12 }}>
+                {ab ? "Fechar" : "Ligar à compra"}
               </button>
               <button onClick={() => onExcluir(d)} style={{ ...ghostIconBtn, color: "#C4432B" }} aria-label="Excluir"><Trash2 size={16} /></button>
             </div>
+
             {ab && (
               <div style={{ background: "#FBF8F0", borderRadius: 10, padding: 12, marginTop: 8 }}>
                 {lendo === d.id ? (
@@ -3647,24 +3698,86 @@ function BoletosEmail({ boletos, onMudou, onExcluir }) {
                   </div>
                 ) : (
                   <>
-                    <div style={{ fontSize: 12, color: "#6B6558", marginBottom: 8 }}>Confira com o boleto (olhinho acima) e lance.</div>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
-                      <div><div style={rot}>Valor (R$)</div>
+                      <div><div style={rot}>Valor do boleto (R$)</div>
                         <input value={form.valor} inputMode="decimal" onChange={(e) => setForm((f) => ({ ...f, valor: e.target.value }))} style={campo} /></div>
                       <div><div style={rot}>Vencimento</div>
                         <input type="date" value={form.vencimento} onChange={(e) => setForm((f) => ({ ...f, vencimento: e.target.value }))} style={campo} /></div>
-                      <div><div style={rot}>Mês da despesa (DRE)</div>
-                        <input type="month" value={form.competencia} onChange={(e) => setForm((f) => ({ ...f, competencia: e.target.value }))} style={campo} /></div>
-                      <div><div style={rot}>Fornecedor</div>
-                        <input value={form.fornecedor} onChange={(e) => setForm((f) => ({ ...f, fornecedor: e.target.value }))} style={campo} /></div>
                     </div>
-                    <div style={{ marginTop: 8 }}><div style={rot}>Descrição</div>
-                      <input value={form.descricao} placeholder="ex.: Internet dezembro" onChange={(e) => setForm((f) => ({ ...f, descricao: e.target.value }))} style={campo} /></div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
-                      <button onClick={() => lancar(d)} disabled={salvando === d.id}
-                        style={{ ...btnSecondary, background: "#22231F", color: "#F3EFE3", border: "none" }}>
-                        {salvando === d.id ? "Lançando…" : "Lançar em Contas a pagar"}
-                      </button>
+
+                    {!semCompra && (
+                      <div style={{ marginTop: 12 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>De qual compra é este boleto?</div>
+                        {candidatas === null ? (
+                          <div style={{ fontSize: 12, color: "#8A8778" }}>Procurando compras desse fornecedor…</div>
+                        ) : candidatas.length === 0 ? (
+                          <div style={{ fontSize: 12, color: "#8A8778" }}>Nenhuma compra desse fornecedor nos últimos 4 meses.</div>
+                        ) : candidatas.map((c) => {
+                          const sel = escolhida === c.compra_id;
+                          const igual = c.diferenca != null && Number(c.diferenca) < 0.01;
+                          return (
+                            <button key={c.compra_id} onClick={() => setEscolhida(c.compra_id)}
+                              style={{ display: "block", width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit",
+                                       background: "#FFFFFF", borderRadius: 8, padding: "8px 10px", marginBottom: 6,
+                                       border: sel ? "2px solid #22231F" : "1px solid #E8E2D2" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}>
+                                <span><b>{c.fornecedor}</b> · compra de {dataBR(c.data_documento)}{c.itens ? ` · ${c.itens} ${c.itens === 1 ? "item" : "itens"}` : ""}</span>
+                                <span style={{ fontWeight: 700 }}>{brl(c.conta_valor ?? c.valor_total)}</span>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: c.conta_id ? (igual ? "#0F6E56" : "#6B6558") : "#8A8778" }}>
+                                {c.conta_id
+                                  ? `${igual ? "valor igual ao boleto · " : ""}conta a pagar em aberto, vence ${dataBR(c.conta_vencimento)}`
+                                  : "sem conta em aberto (já paga ou paga à vista)"}
+                              </div>
+                            </button>
+                          );
+                        })}
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+                          {candidatas && candidatas.length > 0 && (
+                            <button onClick={() => vincular(d)} disabled={salvando === d.id || !escolhida} style={{ ...escuro, opacity: escolhida ? 1 : 0.5 }}>
+                              {salvando === d.id ? "Vinculando…" : "Vincular a esta compra"}
+                            </button>
+                          )}
+                          <button onClick={() => setSemCompra(true)} style={btnSecondary}>A compra não está aqui</button>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: 6 }}>
+                          Vincular não cria conta nova: o boleto fica anexado à compra e a conta dela ganha o vencimento do boleto.
+                        </div>
+                      </div>
+                    )}
+
+                    {semCompra && (
+                      <div style={{ marginTop: 12 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Registrar a compra primeiro</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8 }}>
+                          <div style={{ background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 8, padding: 10 }}>
+                            <div style={{ fontWeight: 700, fontSize: 13 }}>Compra de serviço</div>
+                            <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 8 }}>internet, mensalidade, sistema · não mexe no estoque</div>
+                            <div style={rot}>O que foi contratado</div>
+                            <input value={form.descricao} placeholder="ex.: Internet dezembro" onChange={(e) => setForm((f) => ({ ...f, descricao: e.target.value }))} style={{ ...campo, marginBottom: 6 }} />
+                            <div style={rot}>Fornecedor</div>
+                            <input value={form.fornecedor} onChange={(e) => setForm((f) => ({ ...f, fornecedor: e.target.value }))} style={{ ...campo, marginBottom: 6 }} />
+                            <div style={rot}>Mês da despesa (DRE)</div>
+                            <input type="month" value={form.competencia} onChange={(e) => setForm((f) => ({ ...f, competencia: e.target.value }))} style={{ ...campo, marginBottom: 8 }} />
+                            <button onClick={() => registrarServico(d)} disabled={salvando === d.id} style={escuro}>
+                              {salvando === d.id ? "Registrando…" : "Registrar compra e lançar"}
+                            </button>
+                          </div>
+                          <div style={{ background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 8, padding: 10 }}>
+                            <div style={{ fontWeight: 700, fontSize: 13 }}>Compra de insumo</div>
+                            <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 8 }}>
+                              tem item que entra no estoque (ex.: brioche). Registre a compra com os itens e depois volte aqui e vincule este boleto.
+                            </div>
+                            <button onClick={onCompraManual} style={btnSecondary}>Abrir compra manual</button>
+                          </div>
+                        </div>
+                        {candidatas && candidatas.length > 0 && (
+                          <button onClick={() => setSemCompra(false)} style={{ ...btnSecondary, marginTop: 8, fontSize: 12 }}>Voltar para as compras encontradas</button>
+                        )}
+                      </div>
+                    )}
+
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12, borderTop: "1px solid #EFE9DA", paddingTop: 8 }}>
                       <button onClick={() => destino(d, "nota")} disabled={salvando === d.id} style={{ ...btnSecondary, fontSize: 12 }}
                         title="Volta pra conferência de notas, e os próximos desse remetente também">Não é boleto, é nota</button>
                       <button onClick={() => destino(d, "ignorar")} disabled={salvando === d.id} style={{ ...btnSecondary, fontSize: 12, color: "#A32D2D" }}
