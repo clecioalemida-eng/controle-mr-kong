@@ -583,12 +583,41 @@ function TelaAguardando({ perfil, onSair }) {
   );
 }
 // ---------------------------------------------------------------------------
+// Quantos clientes fazem aniversário hoje (dia e mês em Rio Verde). Só
+// consulta se a pessoa vê o CRM. Usa clientes.aniversario_mes (migração 131);
+// sem ela, ou sem permissão, fica em zero e o selo não aparece.
+// 29/02 conta em 28/02 nos anos que não são bissextos.
+// ---------------------------------------------------------------------------
+function useAniversariantesHoje(veCrm) {
+  const [total, setTotal] = useState(0);
+  useEffect(() => {
+    if (!veCrm) { setTotal(0); return undefined; }
+    let vivo = true;
+    const [ano, mes, dia] = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date()).split("-").map(Number);
+    const bissexto = (ano % 4 === 0 && ano % 100 !== 0) || ano % 400 === 0;
+    supabase.from("clientes").select("aniversario").eq("aniversario_mes", mes).limit(2000)
+      .then(({ data, error }) => {
+        if (!vivo || error) return;
+        setTotal((data || []).filter((c) => {
+          let d = Number(String(c.aniversario || "").slice(8, 10));
+          if (mes === 2 && d === 29 && !bissexto) d = 28;
+          return d === dia;
+        }).length);
+      });
+    return () => { vivo = false; };
+  }, [veCrm]);
+  return total;
+}
+// ---------------------------------------------------------------------------
 // Início: grid de cards
 // ---------------------------------------------------------------------------
 function TelaInicio({ perfil, permissoes, modulos, carregando, totalPendentes, previsoesPendentes = 0, onAbrirPrevisao, onAbrirModulo, onAbrirPermissoes, onSair }) {
   // Dashboard e Gente e Gestão agora são módulos de verdade, com linha na
   // tabela `modulos` — entram pela lista como qualquer outro card.
   const nadaParaMostrar = modulos.length === 0 && !perfil?.is_admin;
+  const aniversariantesHoje = useAniversariantesHoje(modulos.some((m) => m.chave === "crm"));
   return (
     <div style={pageStyle}>
       <div className="app-shell">
@@ -650,6 +679,9 @@ function TelaInicio({ perfil, permissoes, modulos, carregando, totalPendentes, p
                   border: m.chave === "dashboard" ? "2px solid #185FA5" : "1px solid #E9DFCE",
                 }}>
                 <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 4, background: KONG.vermelho }} />
+                {m.chave === "crm" && aniversariantesHoje > 0 && (
+                  <span style={seloAniversario}>🎂 {aniversariantesHoje} hoje</span>
+                )}
                 <div style={{ fontWeight: 700, fontSize: 16, color: "#231A18", marginBottom: 4, paddingLeft: 8 }}>{m.nome}</div>
                 {m.descricao && <div style={{ fontSize: 13, color: "#8A8778", paddingLeft: 8 }}>{m.descricao}</div>}
               </button>
@@ -729,6 +761,13 @@ const tabBtn = {
   background: "#FFFFFF", color: "#8A8778", fontSize: 13, fontWeight: 600, cursor: "pointer",
 };
 const tabBtnAtivo = { background: KONG.vermelho, color: "#FFFFFF", borderColor: KONG.vermelho };
+// Selo do cartão CRM na tela inicial: quantos clientes fazem aniversário
+// hoje. Fica dentro do cartão (o cartão corta o que passa da borda).
+const seloAniversario = {
+  position: "absolute", top: 10, right: 10, background: "#FF8A5B", color: "#FFFFFF",
+  fontSize: 12, fontWeight: 800, borderRadius: 999, padding: "4px 9px",
+  boxShadow: "0 3px 8px rgba(255,120,60,.35)",
+};
 const badgeSino = {
   position: "absolute", top: -4, right: -4, background: "#C4432B", color: "#fff",
   fontSize: 10, fontWeight: 700, borderRadius: 999, minWidth: 16, height: 16,
