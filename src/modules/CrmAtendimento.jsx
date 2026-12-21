@@ -101,7 +101,9 @@ async function lerErroDaFuncao(error) {
   return msg;
 }
 
-export default function CrmAtendimento({ permissoes }) {
+// conversaInicialId: a faixa de aniversariantes (CrmAniversariantes.jsx)
+// abre o Atendimento já dentro da conversa do aniversariante.
+export default function CrmAtendimento({ permissoes, conversaInicialId }) {
   const editar = podeEditar(permissoes, "crm");
   const [conversas, setConversas] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -109,7 +111,7 @@ export default function CrmAtendimento({ permissoes }) {
   const [filtro, setFiltro] = useState("para_voce");
   const [linhas, setLinhas] = useState([]);
   const [filtroLinha, setFiltroLinha] = useState("todas");
-  const [abertaId, setAbertaId] = useState(null);
+  const [abertaId, setAbertaId] = useState(conversaInicialId || null);
   const [som, setSom] = useState(lerPreferenciaSom);
   const statusAnterior = useRef(new Map());
   const somRef = useRef(som);
