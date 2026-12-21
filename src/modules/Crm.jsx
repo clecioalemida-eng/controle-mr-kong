@@ -9,6 +9,7 @@ import CrmAtendimento from "./CrmAtendimento";
 import CrmAgente from "./CrmAgente";
 import CrmCampanhas from "./CrmCampanhas";
 import { PlacarClientes } from "./Placar";
+import CrmAniversariantes from "./CrmAniversariantes";
 
 // ---------------------------------------------------------------------------
 // Módulo CRM
@@ -109,6 +110,18 @@ function faltaMigracao(msg) {
 export default function Crm({ onVoltar, permissoes, perfil }) {
   // Abre no Atendimento: é a tela que a atendente usa o tempo todo.
   const [aba, setAba] = useState("atendimento");
+  // A faixa de aniversariantes leva para outras abas já no lugar certo:
+  // Clientes no filtro do mês, ou Atendimento com a conversa aberta. A
+  // "visita" muda a chave do componente, para ele começar de novo.
+  const [filtroClientes, setFiltroClientes] = useState(null);
+  const [conversaParaAbrir, setConversaParaAbrir] = useState(null);
+  const [visita, setVisita] = useState(0);
+
+  const trocarAba = (chave) => {
+    setFiltroClientes(null);
+    setConversaParaAbrir(null);
+    setAba(chave);
+  };
 
   return (
     <div style={pageStyle}>
@@ -118,11 +131,26 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
           <div style={{ fontWeight: 800, fontSize: 17, color: "#22231F" }}>CRM</div>
         </div>
 
+        <CrmAniversariantes
+          onVerLista={() => {
+            setFiltroClientes("aniversario_mes");
+            setConversaParaAbrir(null);
+            setVisita((v) => v + 1);
+            setAba("clientes");
+          }}
+          onAbrirConversa={(id) => {
+            setConversaParaAbrir(id);
+            setFiltroClientes(null);
+            setVisita((v) => v + 1);
+            setAba("atendimento");
+          }}
+        />
+
         <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
           {ABAS.map((a) => {
             const Icone = a.icone;
             return (
-              <button key={a.chave} onClick={() => setAba(a.chave)}
+              <button key={a.chave} onClick={() => trocarAba(a.chave)}
                 style={{ ...tabBtn, ...(aba === a.chave ? tabBtnAtivo : {}) }}>
                 <Icone size={14} /> {a.label}
               </button>
@@ -130,9 +158,13 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
           })}
         </div>
 
-        {aba === "clientes" && <AbaClientes perfil={perfil} permissoes={permissoes} />}
+        {aba === "clientes" && (
+          <AbaClientes key={`clientes-${visita}`} perfil={perfil} permissoes={permissoes} filtroInicial={filtroClientes} />
+        )}
         {aba === "campanhas" && <CrmCampanhas permissoes={permissoes} />}
-        {aba === "atendimento" && <CrmAtendimento permissoes={permissoes} />}
+        {aba === "atendimento" && (
+          <CrmAtendimento key={`atendimento-${visita}`} permissoes={permissoes} conversaInicialId={conversaParaAbrir} />
+        )}
         {aba === "agente" && <CrmAgente permissoes={permissoes} />}
       </div>
     </div>
@@ -142,12 +174,12 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
 // ---------------------------------------------------------------------------
 // Aba Clientes
 // ---------------------------------------------------------------------------
-function AbaClientes({ permissoes, perfil }) {
+function AbaClientes({ permissoes, filtroInicial, perfil }) {
   const editar = podeEditar(permissoes, "crm");
   const [resumo, setResumo] = useState(null);
   const [lista, setLista] = useState([]);
   const [temMais, setTemMais] = useState(false);
-  const [filtro, setFiltro] = useState("todos");
+  const [filtro, setFiltro] = useState(filtroInicial || "todos");
   const [busca, setBusca] = useState("");
   const [buscaAplicada, setBuscaAplicada] = useState("");
   const [carregando, setCarregando] = useState(true);
