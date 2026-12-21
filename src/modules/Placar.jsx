@@ -46,6 +46,38 @@ function noitesAbertas(inicio, fim) {
   return n;
 }
 
+// ---------------------------------------------------------------------------
+// Peso de cada noite da semana (migração 273)
+//
+// Sábado vende quase o triplo da terça. A meta "por noite" e a meta do mês
+// são repartidas entre as noites pelo peso de cada dia, que o banco calcula
+// com os últimos 90 dias (1 = noite média). Somando as noites do mês, dá
+// sempre a meta do mês. Sem a migração, todo peso vale 1 (como antes).
+//   campo: "ped" pedidos · "ent" entregas · "fat" faturamento
+// ---------------------------------------------------------------------------
+function pesoNoite(pesos, dataIso, campo) {
+  const js = deIso(dataIso).getDay();              // 0 = domingo
+  const w = pesos?.[String(js === 0 ? 7 : js)]?.[campo];
+  return w == null ? 1 : Number(w);
+}
+function somaPesos(pesos, inicio, fim, campo) {
+  let soma = 0;
+  for (let d = inicio; d <= fim; d = somarDias(d, 1)) if (deIso(d).getDay() !== 1) soma += pesoNoite(pesos, d, campo);
+  return soma;
+}
+// Meta de UMA noite. Média por noite (pedidos, entregas): meta × peso ÷ peso
+// médio do mês. Faturamento: meta do mês × peso ÷ soma dos pesos do mês.
+function metaDaNoite(pesos, dataIso, campo, meta, doMes = false) {
+  if (meta == null || Number.isNaN(Number(meta))) return null;
+  const mes = periodoDe("mes", dataIso);
+  const soma = somaPesos(pesos, mes.inicio, mes.fim, campo);
+  const n = noitesAbertas(mes.inicio, mes.fim);
+  if (!soma || !n) return Number(meta);
+  const w = pesoNoite(pesos, dataIso, campo);
+  return doMes ? Number(meta) * w / soma : Number(meta) * w / (soma / n);
+}
+const DIAS_SEMANA_PESO = [["2", "Terça"], ["3", "Quarta"], ["4", "Quinta"], ["5", "Sexta"], ["6", "Sábado"], ["7", "Domingo"]];
+
 function periodoDe(modo, ancora) {
   if (modo === "noite") return { inicio: ancora, fim: ancora };
   if (modo === "semana") {
@@ -171,6 +203,15 @@ function cartaoEstacao(setor, nome) {
   };
 }
 
+function projecaoFaturamento(d, ctx) {
+  const fat = Number(d.faturamento) || 0;
+  if (!ctx.temPesos || !d.apurado_ate) return d.noites ? fat / d.noites * ctx.noitesTotal : fat;
+  const ate = d.apurado_ate < ctx.periodo.fim ? d.apurado_ate : ctx.periodo.fim;
+  const feito = somaPesos(ctx.pesos, ctx.periodo.inicio, ate, "fat");
+  const total = somaPesos(ctx.pesos, ctx.periodo.inicio, ctx.periodo.fim, "fat");
+  return feito > 0 ? fat / feito * total : fat;
+}
+
 const DEPARTAMENTOS = [
   {
     chave: "cozinha", nome: "🍔 Cozinha", fonte: "Comercial → Operação · Fichas técnicas",
@@ -247,10 +288,10 @@ const DEPARTAMENTOS = [
   {
     chave: "entrega", nome: "🛵 Entrega", fonte: "Comercial → Operação · Ritmo da semana",
     cartoes: [
-      { chave: "entregas_noite", nome: "Entregas por noite", un: "",
+      { chave: "entregas_noite", nome: "Entregas por noite", un: "", porNoite: "ent",
         v: (d) => d.noites ? d.entregas / d.noites : null,
         fmt: (v) => num(v, 1),
-        meta: (m) => `média · próprio + iFood + Keeta + 99 · meta ${num(m, 0)}`,
+        meta: (m, d, ctx) => `média · próprio + iFood + Keeta + 99 · meta ${num(m, 0)}${ctx.temPesos ? " pelos dias do período" : ""}`,
         extra: (d) => `${d.entregas} entregas em ${d.noites} noite(s)`,
         detalhe: "entregas_noite" },
       { chave: "tempo_saida", nome: "Tempo até sair para entrega", menor: true, un: "min",
@@ -292,14 +333,14 @@ const DEPARTAMENTOS = [
   {
     chave: "vendas", nome: "💰 Vendas", fonte: "Financeiro → Vendas",
     cartoes: [
-      { chave: "faturamento", nome: "Faturamento", soma: true, un: "R$",
+      { chave: "faturamento", nome: "Faturamento", soma: true, porNoite: "fat", un: "R$",
         v: (d) => Number(d.faturamento) || 0,
-        // No mês em andamento, compara a projeção (média por noite × noites
-        // do mês), e não o parcial.
-        comparar: (d, ctx) => ctx.projetar && d.noites ? d.faturamento / d.noites * ctx.noitesTotal : d.faturamento,
+        // No mês em andamento, compara a projeção, e não o parcial. A projeção
+        // respeita o peso das noites: faltar só fim de semana pesa mais.
+        comparar: (d, ctx) => (ctx.projetar && d.noites ? projecaoFaturamento(d, ctx) : d.faturamento),
         fmt: (v) => brlCurto(v),
         meta: (m, d, ctx) => ctx.projetar && d.noites
-          ? `projeção ${brlCurto(d.faturamento / d.noites * ctx.noitesTotal)} · meta ${brlCurto(m)}`
+          ? `projeção ${brlCurto(projecaoFaturamento(d, ctx))} · meta ${brlCurto(m)}`
           : `meta ${brlCurto(m)}`,
         detalhe: "faturamento" },
       { chave: "ticket", nome: "Ticket médio", un: "R$",
@@ -307,10 +348,10 @@ const DEPARTAMENTOS = [
         fmt: (v) => brl(v),
         meta: (m) => `meta ${brl(m)}`,
         detalhe: "ticket" },
-      { chave: "pedidos_noite", nome: "Pedidos por noite", un: "",
+      { chave: "pedidos_noite", nome: "Pedidos por noite", un: "", porNoite: "ped",
         v: (d) => d.noites ? d.pedidos / d.noites : null,
         fmt: (v) => num(v, 0),
-        meta: (m) => `meta ${num(m, 0)}`,
+        meta: (m, d, ctx) => `meta ${num(m, 0)}${ctx.temPesos ? " pelos dias do período" : ""}`,
         detalhe: "pedidos_noite" },
     ],
   },
@@ -405,20 +446,26 @@ const DETALHES = {
   faturamento: {
     titulo: "Faturamento", descricao: "Noite a noite, contra a meta da noite (meta do mês ÷ noites abertas).",
     colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Pedidos", (l) => l.pedidos, null, true], ["Ticket", (l) => brl(l.ticket), null, true],
-      ["Venda", (l) => brl(l.venda), (l, m) => (l.venda >= m ? "bom" : "ruim"), true]],
+      ["Venda", (l) => brl(l.venda), (l, m) => (l.venda >= m ? "bom" : "ruim"), true],
+      ["Meta da noite", (l, m) => (m == null ? "—" : brl(m)), null, true]],
     metaLinha: (metas, ctx) => metas.faturamento / ctx.noitesMes,
+    metaPorLinha: (l, metas, ctx) => metaDaNoite(ctx.pesos, l.noite, "fat", metas.faturamento, true),
     tela: ["financeiro/vendas", "Financeiro → Vendas"] },
   entregas_noite: {
     titulo: "Entregas por noite", descricao: "Cada noite do período, por canal.",
     fonte: "faturamento",
     colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Próprio", (l) => l.proprio, null, true], ["iFood", (l) => l.ifood, null, true],
-      ["Keeta", (l) => l.keeta, null, true], ["99", (l) => l.food99, null, true], ["Total", (l) => l.entregas, (l, m) => (l.entregas >= m ? "bom" : "ruim"), true]],
+      ["Keeta", (l) => l.keeta, null, true], ["99", (l) => l.food99, null, true], ["Total", (l) => l.entregas, (l, m) => (l.entregas >= m ? "bom" : "ruim"), true],
+      ["Meta da noite", (l, m) => (m == null ? "—" : num(m, 0)), null, true]],
+    metaPorLinha: (l, metas, ctx) => metaDaNoite(ctx.pesos, l.noite, "ent", metas.entregas_noite),
     tela: ["comercial/operacao", "Comercial → Operação"] },
   pedidos_noite: {
     titulo: "Pedidos por noite", descricao: "Cada noite do período: pedidos fechados, ticket e venda.",
     fonte: "faturamento",
     colunas: [["Noite", (l) => noiteCurta(l.noite)], ["Pedidos", (l) => l.pedidos, (l, m) => (l.pedidos >= m ? "bom" : "ruim"), true],
+      ["Meta da noite", (l, m) => (m == null ? "—" : num(m, 0)), null, true],
       ["Ticket", (l) => brl(l.ticket), null, true], ["Venda", (l) => brl(l.venda), null, true]],
+    metaPorLinha: (l, metas, ctx) => metaDaNoite(ctx.pesos, l.noite, "ped", metas.pedidos_noite),
     tela: ["comercial", "Comercial"] },
   ticket: {
     titulo: "Ticket médio", descricao: "Por canal: mesa, balcão, cardápio próprio e aplicativos.",
@@ -631,6 +678,16 @@ function AbaPlacar({ perfil, permissoes, onAbrirTela }) {
   const [erro, setErro] = useState(null);
   const [carregando, setCarregando] = useState(true);
   const [aberto, setAberto] = useState(null); // cartão com a lista aberta
+  const [pesos, setPesos] = useState(null);
+
+  // Peso de cada noite da semana: uma vez por abertura (migração 273).
+  useEffect(() => {
+    let vivo = true;
+    supabase.rpc("placar_pesos_noite").then(({ data, error }) => {
+      if (vivo && !error && data && Object.keys(data).length) setPesos(data);
+    });
+    return () => { vivo = false; };
+  }, []);
 
   const periodo = useMemo(() => periodoDe(modo, ancora), [modo, ancora]);
   const periodoAnterior = useMemo(() => periodoDe(modo, andar(modo, ancora, -1)), [modo, ancora]);
@@ -680,9 +737,9 @@ function AbaPlacar({ perfil, permissoes, onAbrirTela }) {
       noitesMes, noitesTotal: noitesPeriodo,
       fator: noitesMes ? noitesPeriodo / noitesMes : 1,
       projetar: emAndamento && modo !== "noite",
-      modo,
+      modo, periodo, pesos, temPesos: !!pesos,
     };
-  }, [periodo, modo]);
+  }, [periodo, modo, pesos]);
 
   const cartoes = useMemo(() => {
     if (!dados) return [];
@@ -808,7 +865,16 @@ function avaliar(c, d, ant, metas, ctx) {
   }
   // Meta do mês × noites do período ÷ noites do mês, nos números que somam.
   let meta = metas[c.chave] == null ? null : Number(metas[c.chave]);
-  if (meta != null && c.soma) meta *= ctx.fator;
+  if (meta != null && c.porNoite && ctx.temPesos && ctx.periodo) {
+    // Peso das noites do período contra o peso do mês (migração 273).
+    const mes = periodoDe("mes", ctx.periodo.inicio);
+    const somaMes = somaPesos(ctx.pesos, mes.inicio, mes.fim, c.porNoite);
+    const somaPer = somaPesos(ctx.pesos, ctx.periodo.inicio, ctx.periodo.fim, c.porNoite);
+    if (somaMes > 0) {
+      meta = c.soma ? meta * somaPer / somaMes
+        : meta * (somaPer / Math.max(1, ctx.noitesTotal)) / (somaMes / Math.max(1, ctx.noitesMes));
+    }
+  } else if (meta != null && c.soma) meta *= ctx.fator;
   const comparar = c.comparar ? c.comparar(d, ctx) : v;
   const cor = c.corFixa ? c.corFixa(v) : corDe(comparar, meta, c.menor);
 
@@ -976,21 +1042,25 @@ function Detalhe({ cartao, periodo, nomePeriodo: rotulo, metas, ctx, perfil, per
                 </tr>
               </thead>
               <tbody>
-                {visiveis.map((l, i) => (
+                {visiveis.map((l, i) => {
+                  // Meta da própria noite (pelo dia da semana) quando o detalhe tem.
+                  const mLinha = def.metaPorLinha ? def.metaPorLinha(l, metas, ctx) : metaLinha;
+                  return (
                   <tr key={i}>
                     {def.colunas.map(([, f, tom, direita], j) => {
-                      const t = tom ? tom(l, metaLinha) : null;
+                      const t = tom ? tom(l, mLinha) : null;
                       return (
                         <td key={j} style={{
                           padding: "8px 6px", borderBottom: "1px solid #F0EBDD", textAlign: direita ? "right" : "left",
                           whiteSpace: direita ? "nowrap" : "normal",
                           color: t === "ruim" ? "#A32D2D" : t === "bom" ? "#0F6E56" : "#22231F",
                           fontWeight: t ? 700 : 400,
-                        }}>{f(l)}</td>
+                        }}>{f(l, mLinha)}</td>
                       );
                     })}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1178,6 +1248,77 @@ function MetasDoAno({ isAdmin }) {
   );
 }
 
+// Meta de cada noite da semana no mês atual (migração 273). Só leitura:
+// os pesos saem sozinhos dos últimos 90 dias.
+function MetasPorNoite({ metas }) {
+  const [pesos, setPesos] = useState(undefined);
+  useEffect(() => {
+    let vivo = true;
+    supabase.rpc("placar_pesos_noite").then(({ data, error }) => {
+      if (vivo) setPesos(error || !data || !Object.keys(data).length ? null : data);
+    });
+    return () => { vivo = false; };
+  }, []);
+  if (pesos === undefined) return null;
+  if (pesos === null) {
+    return (
+      <div style={{ ...cardStyle, padding: "10px 14px", marginBottom: 14, fontSize: 12.5, color: "#8A8778" }}>
+        Meta por dia da semana: falta rodar a migração 273 no Supabase (SQL Editor).
+      </div>
+    );
+  }
+  const hoje = noiteDeHoje();
+  const mes = periodoDe("mes", hoje);
+  // Uma data qualquer do mês atual em cada dia da semana, pra usar a conta da tela.
+  const dataDoDia = (dow) => {
+    for (let d = mes.inicio; d <= mes.fim; d = somarDias(d, 1)) {
+      const js = deIso(d).getDay();
+      if (String(js === 0 ? 7 : js) === dow) return d;
+    }
+    return null;
+  };
+  const nomeMes = deIso(mes.inicio).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  const th3 = { textAlign: "right", fontWeight: 600, color: "#8A8778", fontSize: 11.5, padding: "6px 4px" };
+  const td3 = { textAlign: "right", padding: "6px 4px", fontVariantNumeric: "tabular-nums" };
+  return (
+    <div style={{ ...cardStyle, padding: "12px 14px", marginBottom: 14 }}>
+      <div style={{ fontWeight: 800, fontSize: 14.5 }}>Meta de cada noite</div>
+      <div style={{ fontSize: 12, color: "#8A8778", margin: "4px 0 8px" }}>
+        {nomeMes} · repartida pelo movimento de cada dia nos últimos 90 dias. Recalcula sozinha.
+      </div>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+        <thead>
+          <tr>
+            <th style={{ ...th3, textAlign: "left" }}>Noite</th>
+            <th style={th3}>Pedidos</th>
+            <th style={th3}>Entregas</th>
+            <th style={th3}>Faturamento</th>
+          </tr>
+        </thead>
+        <tbody>
+          {DIAS_SEMANA_PESO.map(([dow, nome]) => {
+            const d = dataDoDia(dow);
+            const ped = d ? metaDaNoite(pesos, d, "ped", metas.pedidos_noite) : null;
+            const ent = d ? metaDaNoite(pesos, d, "ent", metas.entregas_noite) : null;
+            const fat = d ? metaDaNoite(pesos, d, "fat", metas.faturamento, true) : null;
+            return (
+              <tr key={dow} style={{ borderTop: "1px solid #F0EBDD" }}>
+                <td style={{ ...td3, textAlign: "left", fontWeight: 700 }}>{nome}</td>
+                <td style={td3}>{ped == null ? "—" : num(ped, 0)}</td>
+                <td style={td3}>{ent == null ? "—" : num(ent, 0)}</td>
+                <td style={td3}>{fat == null ? "—" : brl(fat)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ fontSize: 11.5, color: "#8A8778", marginTop: 8 }}>
+        Somando todas as noites do mês, dá a meta do mês. Mudou a meta do mês, as noites mudam junto.
+      </div>
+    </div>
+  );
+}
+
 function AbaMetas({ perfil, lista = META_INFO, rpcMetas = "placar_resumo", compacto = false }) {
   const isAdmin = !!perfil?.is_admin;
   const [metas, setMetas] = useState(null);
@@ -1232,6 +1373,7 @@ function AbaMetas({ perfil, lista = META_INFO, rpcMetas = "placar_resumo", compa
   return (
     <>
       {!compacto && <MetasDoAno isAdmin={isAdmin} />}
+      {!compacto && <MetasPorNoite metas={metas} />}
       <div style={{ ...cardStyle, padding: "6px 14px" }}>
         {lista.filter(([k]) => metas[k] != null).map(([chave, nome, un]) => (
           <div key={chave} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F0EBDD", fontSize: 13, gap: 10 }}>
