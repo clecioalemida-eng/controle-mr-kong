@@ -224,7 +224,10 @@ const DEPARTAMENTOS = [
     chave: "estacoes", nome: "⏱ Tempo por estação", fonte: "só pedidos marcados como prontos no KDS",
     cartoes: [
       cartaoEstacao("chapa", "🔥 Chapa"),
-      cartaoEstacao("cozinha", "🍟 Cozinha (fritas e porções)"),
+      // 21/12/2026: a cozinha virou duas estações. "cozinha" ficou com as
+      // fritas (rápidas); porções e petiscos (demorados) foram para "porcoes".
+      cartaoEstacao("cozinha", "🍟 Fritas"),
+      cartaoEstacao("porcoes", "🍤 Porções e petiscos"),
       cartaoEstacao("espetinho", "🍢 Espetinho"),
       cartaoEstacao("bar", "🥤 Bar e açaí"),
       { chave: "est_sem", nome: "❓ Sem estação no cadastro", menor: true, un: "",
@@ -484,7 +487,8 @@ function detalheEstacao(setor, titulo) {
   };
 }
 DETALHES.est_chapa = detalheEstacao("chapa", "Chapa");
-DETALHES.est_cozinha = detalheEstacao("cozinha", "Cozinha (fritas e porções)");
+DETALHES.est_cozinha = detalheEstacao("cozinha", "Fritas");
+DETALHES.est_porcoes = detalheEstacao("porcoes", "Porções e petiscos");
 DETALHES.est_espetinho = detalheEstacao("espetinho", "Espetinho");
 DETALHES.est_bar = detalheEstacao("bar", "Bar e açaí");
 DETALHES.est_sem = {
@@ -514,7 +518,8 @@ const META_INFO = [
   ["faturamento", "Faturamento do mês", "R$"], ["ticket", "Ticket médio", "R$"], ["pedidos_noite", "Pedidos por noite", ""],
   ["cmv", "CMV · máximo", "%"], ["sem_pronto", 'Pedidos sem "pronto" · máximo', "%"], ["sem_ficha", "Venda sem ficha por noite · máximo", "R$"],
   ["tempo_lanche", "Tempo de cozinha (todos) · máximo", "min"],
-  ["tempo_chapa", "Chapa · máximo", "min"], ["tempo_cozinha", "Cozinha (fritas e porções) · máximo", "min"],
+  ["tempo_chapa", "Chapa · máximo", "min"], ["tempo_cozinha", "Fritas · máximo", "min"],
+  ["tempo_porcoes", "Porções e petiscos · máximo", "min"],
   ["tempo_espetinho", "Espetinho · máximo", "min"], ["tempo_bar", "Bar e açaí · máximo", "min"], ["entregas_noite", "Entregas por noite", ""], ["tempo_saida", "Tempo até sair · máximo", "min"],
   ["tempo_entrega", "Tempo total da entrega · máximo", "min"], ["cancelamento", "Cancelamentos · máximo", "%"], ["google", "Nota do Google", "★"],
   ["checklist", "Checklists feitos", "%"], ["custo_pessoal", "Custo de pessoal · máximo", "%"], ["hora_extra", "Hora extra no mês · máximo", "h"],
