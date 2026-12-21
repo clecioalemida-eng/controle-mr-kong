@@ -11,12 +11,15 @@
 // "custo + 65%". Quem usa a segunda conta acha que tem 65% de margem e
 // tem 39%. A planilha já fazia certo (E39/(1-B39)); aqui é igual.
 //
-// A tela tem três abas, e elas são as três pontas da mesma conta:
+// A tela tem quatro abas, e elas são as pontas da mesma conta:
 //
 //   Preços   — produto a produto: margem ↔ preço, e a ficha técnica
 //              ali embaixo, porque sem custo certo não existe margem certa.
 //   Tabela   — todos os preços de venda numa grade só, pra fechar o
 //              cardápio inteiro de uma vez em vez de abrir 241 produtos.
+//   Preço nos apps — o preço que o cliente PAGOU em Keeta, iFood e 99
+//              (dos pedidos, migração 255) e quanto sobra depois de o app
+//              levar a comissão e a promoção (aba Aplicativos, migração 249).
 //   Insumos  — o preço de compra de cada insumo. É daqui que sai o custo
 //              de TODO prato: mexeu aqui, mexeu na margem de todos os
 //              pratos que usam aquele insumo.
@@ -33,7 +36,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, AlertTriangle, Check, Search, RefreshCw, Plus, X, Save, ChevronDown, Pencil, Trash2 } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
-import MargemCanais from "./MargemCanais";
 
 function brl(v) {
   return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -189,7 +191,7 @@ const FILTROS_MARGEM = [
 const ABAS = [
   { chave: "precos",  label: "Preços" },
   { chave: "tabela",  label: "Tabela de preços" },
-  { chave: "canais",  label: "Margem por canal" },
+  { chave: "apps",    label: "Preço nos apps" },
   { chave: "insumos", label: "Preço dos insumos" },
 ];
 
@@ -385,8 +387,8 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
           onMudarCanal={(chave, valores) => setCanais((atual) => ({ ...atual, [chave]: valores }))}
           onErro={setErro} onRecado={setRecado} recarregar={carregar} />
       )}
-      {aba === "canais" && (
-        <MargemCanais pratos={pratos} onErro={setErro} onRecado={setRecado} />
+      {aba === "apps" && (
+        <AbaApps pratos={pratos} />
       )}
       {aba === "insumos" && (
         <AbaInsumos insumos={insumos} usados={insumosUsados} pratos={pratos} fichas={fichas}
@@ -396,6 +398,343 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
           verResolvidos={verResolvidos} onVerResolvidos={setVerResolvidos}
           onErro={setErro} onRecado={setRecado} recarregar={carregar} />
       )}
+    </div>
+  );
+}
+
+// ===========================================================================
+// ABA — Preço nos apps
+//
+// O preço que o cliente PAGOU em cada aplicativo, lido dos pedidos dos
+// últimos 30 dias (migração 255: o preço que mais vendeu), ao lado do preço
+// do balcão. Embaixo de cada preço, quanto sobra:
+//
+//     sobra = preço no app × (1 − parte do app) − custo da ficha
+//
+// A parte do app é a comissão do contrato + a promoção que a LOJA bancou,
+// em % dos itens — os mesmos números da aba Financeiro → Aplicativos
+// (migração 249). Promoção bancada pelo app não entra: não sai do caixa.
+//
+// Keeta e 99 não mandam o código do item, só o nome, e cada app escreve o
+// nome de um jeito ("Combo Kong Uacari | Lanche + Batata + Bebida"). O
+// casamento é pelo nome antes do "|", sem acento, maiúscula, espaço ou
+// pontuação. Dois pratos com a mesma chave não casam com nenhum: chutar
+// aqui é mostrar a margem do prato errado.
+//
+// Nada é gravado: o preço no app só muda no portal de cada um.
+// ===========================================================================
+const APPS = [
+  { chave: "keeta",  label: "Keeta" },
+  { chave: "ifood",  label: "iFood" },
+  { chave: "food99", label: "99Food" },
+];
+const DIAS_APPS = 30;
+const MARGEM_BAIXA_APP = 40;
+function chaveApp(nome) {
+  return semAcento(String(nome || "").split("|")[0]).replace(/[^a-z0-9]+/g, "");
+}
+function mesTexto(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function corMargem(m) {
+  if (m == null) return "#B4AE9C";
+  if (m >= 50) return "#27500A";
+  if (m >= MARGEM_BAIXA_APP) return "#854F0B";
+  return "#8E2420";
+}
+const FILTROS_APPS = [
+  { chave: "todos",   label: "Mais vendidos nos apps" },
+  { chave: "barato",  label: "Só os mais baratos no app" },
+  { chave: "baixa",   label: `Margem no app abaixo de ${MARGEM_BAIXA_APP}%` },
+];
+
+function AbaApps({ pratos }) {
+  const [lendo, setLendo] = useState(true);
+  const [erro, setErro] = useState("");
+  const [vendas, setVendas] = useState([]);     // linhas de precos_nos_apps
+  const [partes, setPartes] = useState({});     // app -> { comissao, promocao, mes }
+  const [busca, setBusca] = useState("");
+  const [filtro, setFiltro] = useState("todos");
+  const [verSemPar, setVerSemPar] = useState(false);
+
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      setLendo(true); setErro("");
+      const hoje = new Date();
+      const mesAtual = mesTexto(hoje);
+      const mesAnterior = mesTexto(new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1));
+      const [rPrecos, rAtual, rAnterior] = await Promise.all([
+        supabase.rpc("precos_nos_apps", { p_dias: DIAS_APPS }),
+        supabase.rpc("aplicativos_mes", { p_mes: mesAtual }),
+        supabase.rpc("aplicativos_mes", { p_mes: mesAnterior }),
+      ]);
+      if (!vivo) return;
+      if (rPrecos.error) {
+        setErro(/precos_nos_apps/.test(rPrecos.error.message || "")
+          ? "Falta rodar a migração 255 no Supabase." : rPrecos.error.message);
+        setLendo(false);
+        return;
+      }
+      if (rAtual.error) {
+        setErro(/aplicativos_mes/.test(rAtual.error.message || "")
+          ? "Falta rodar a migração 249 no Supabase." : rAtual.error.message);
+        setLendo(false);
+        return;
+      }
+      // A promoção é a do mês corrente. No começo do mês, app que ainda não
+      // vendeu nada usa o mês anterior, senão apareceria com promoção zero.
+      const novo = {};
+      for (const a of APPS) {
+        const atual = (rAtual.data || []).find((l) => l.aplicativo === a.chave);
+        const anterior = (rAnterior.data || []).find((l) => l.aplicativo === a.chave);
+        const base = Number(atual?.itens) > 0 ? atual : Number(anterior?.itens) > 0 ? anterior : atual;
+        const itens = Number(base?.itens) || 0;
+        novo[a.chave] = {
+          comissao: Number(base?.comissao_pct ?? atual?.comissao_pct) || 0,
+          promocao: itens > 0 ? (Number(base?.desconto_loja) || 0) / itens * 100 : 0,
+          mes: base === atual ? "deste mês" : "do mês passado",
+        };
+      }
+      setPartes(novo);
+      setVendas(rPrecos.data || []);
+      setLendo(false);
+    })();
+    return () => { vivo = false; };
+  }, []);
+
+  // prato do painel por chave; chave repetida não casa com ninguém
+  const pratoPorChave = useMemo(() => {
+    const m = new Map();
+    for (const p of pratos) {
+      const k = chaveApp(p.nome);
+      if (!k) continue;
+      m.set(k, m.has(k) ? null : p);
+    }
+    return m;
+  }, [pratos]);
+
+  const { linhas, semPar } = useMemo(() => {
+    const porPrato = new Map();   // prato.id -> { prato, apps: { canal: { preco, vendidos, total } } }
+    const sem = new Map();        // nome -> vendidos
+    for (const v of vendas) {
+      const prato = pratoPorChave.get(chaveApp(v.nome));
+      const total = Number(v.total_vendidos) || 0;
+      if (!prato) {
+        const k = v.nome;
+        sem.set(k, (sem.get(k) || 0) + total);
+        continue;
+      }
+      if (!porPrato.has(prato.id)) porPrato.set(prato.id, { prato, apps: {} });
+      const r = porPrato.get(prato.id);
+      const antes = r.apps[v.canal];
+      // dois nomes do mesmo app caindo no mesmo prato: soma a venda e fica
+      // com o preço de quem vendeu mais
+      if (!antes) {
+        r.apps[v.canal] = { preco: Number(v.preco) || 0, vendidos: Number(v.vendidos) || 0, total };
+      } else {
+        const ganha = (Number(v.vendidos) || 0) > antes.vendidos;
+        r.apps[v.canal] = {
+          preco: ganha ? Number(v.preco) || 0 : antes.preco,
+          vendidos: ganha ? Number(v.vendidos) || 0 : antes.vendidos,
+          total: antes.total + total,
+        };
+      }
+    }
+    const lista = Array.from(porPrato.values()).map((r) => {
+      const p = r.prato;
+      const balcao = Number(p.preco_venda) || 0;
+      const temCusto = p.temFicha && p.custo > 0;
+      const celulas = {};
+      let totalApps = 0, maisBarato = false, margemBaixa = false, perdaBarato = 0;
+      for (const a of APPS) {
+        const x = r.apps[a.chave];
+        if (!x) continue;
+        totalApps += x.total;
+        const parte = (partes[a.chave]?.comissao || 0) + (partes[a.chave]?.promocao || 0);
+        const chega = x.preco * (1 - parte / 100);
+        const sobra = temCusto ? chega - p.custo : null;
+        const margem = temCusto && x.preco > 0 ? (sobra / x.preco) * 100 : null;
+        const diferenca = x.preco - balcao;   // negativo = app mais barato
+        if (balcao > 0 && diferenca < -0.005) { maisBarato = true; perdaBarato += -diferenca * x.total; }
+        if (margem != null && margem < MARGEM_BAIXA_APP) margemBaixa = true;
+        celulas[a.chave] = { ...x, chega, sobra, margem, diferenca };
+      }
+      return {
+        prato: p, balcao, temCusto, celulas, totalApps, maisBarato, margemBaixa, perdaBarato,
+        sobraBalcao: temCusto ? balcao - p.custo : null,
+        margemBalcao: temCusto && balcao > 0 ? ((balcao - p.custo) / balcao) * 100 : null,
+      };
+    }).sort((a, b) => b.totalApps - a.totalApps || a.prato.nome.localeCompare(b.prato.nome));
+    const semLista = Array.from(sem.entries()).sort((a, b) => b[1] - a[1]);
+    return { linhas: lista, semPar: semLista };
+  }, [vendas, pratoPorChave, partes]);
+
+  if (lendo) {
+    return <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "#8A8778" }}>
+      <Loader2 size={16} /> Lendo os pedidos dos aplicativos…
+    </div>;
+  }
+  if (erro) return <div style={aviso}><AlertTriangle size={16} /> {erro}</div>;
+
+  const totalItens = linhas.reduce((s, l) => s + l.totalApps, 0)
+    + semPar.reduce((s, [, q]) => s + q, 0);
+  const baratos = linhas.filter((l) => l.maisBarato);
+  const pior = baratos.slice().sort((a, b) => b.perdaBarato - a.perdaBarato)[0];
+  const piorApp = pior && APPS
+    .filter((a) => pior.celulas[a.chave] && pior.celulas[a.chave].diferenca < -0.005)
+    .sort((a, b) => pior.celulas[b.chave].total - pior.celulas[a.chave].total)[0];
+
+  const k = chaveNome(busca);
+  const visiveis = linhas.filter((l) =>
+    (!k || chaveNome(l.prato.nome).includes(k))
+    && (filtro === "todos" || (filtro === "barato" && l.maisBarato) || (filtro === "baixa" && l.margemBaixa)));
+
+  const chip = (on) => ({ ...btnSec, borderRadius: 16, padding: "6px 12px", fontSize: 12,
+    ...(on ? { background: "#FBF7EC", borderColor: "#C9A227", fontWeight: 700 } : { fontWeight: 500 }) });
+
+  return (
+    <div>
+      {/* quanto cada app leva */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, marginBottom: 8 }}>
+        {APPS.map((a) => {
+          const x = partes[a.chave] || { comissao: 0, promocao: 0, mes: "" };
+          const total = x.comissao + x.promocao;
+          return (
+            <div key={a.chave} style={card}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: "#22231F", marginBottom: 4 }}>{a.label}</div>
+              <div style={numero}>{pct(total)}</div>
+              <div style={{ height: 8, background: "#F0EBDD", borderRadius: 4, overflow: "hidden", display: "flex", margin: "8px 0 5px" }}>
+                <div style={{ width: `${Math.min(x.comissao, 100)}%`, background: "#B5523B" }} />
+                <div style={{ width: `${Math.min(x.promocao, 100 - Math.min(x.comissao, 100))}%`, background: "#E0A05A" }} />
+              </div>
+              <div style={{ fontSize: 11.5, color: "#8A8778", lineHeight: 1.5 }}>
+                comissão {pct(x.comissao)} + promoção que você bancou {pct(x.promocao)} ({x.mes})
+                <br />De R$ 100 no app, chegam <b style={{ color: "#22231F" }}>{brl(100 - total)}</b>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 12 }}>
+        Os percentuais vêm da aba Financeiro → Aplicativos (comissão do contrato + promoção do mês).
+        Mudou a comissão lá, muda aqui.
+      </div>
+
+      <div style={{ ...card, background: "#FBF7EC", marginBottom: 12, fontSize: 13, lineHeight: 1.6, color: "#55534A" }}>
+        Nos últimos {DIAS_APPS} dias saíram <b style={{ color: "#22231F" }}>{Math.round(totalItens)} itens</b> pelos apps.{" "}
+        {baratos.length === 0 ? (
+          <>Nenhum prato está mais barato no app do que no balcão.</>
+        ) : (
+          <>
+            Em <b style={{ color: "#22231F" }}>{baratos.length} {baratos.length === 1 ? "prato" : "pratos"}</b> o preço no app está{" "}
+            <b style={{ color: "#8E2420" }}>mais barato que no balcão</b>
+            {pior && piorApp && (
+              <> — o que mais pesa é {pior.prato.nome} no {piorApp.label}: {brl(pior.celulas[piorApp.chave].preco)} lá
+                contra {brl(pior.balcao)} aqui, e foram {Math.round(pior.celulas[piorApp.chave].total)} vendidos</>
+            )}.
+          </>
+        )}
+      </div>
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ position: "relative", flex: 1, minWidth: 170 }}>
+          <Search size={15} color="#8A8778" style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)" }} />
+          <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar prato…"
+            style={{ ...input, paddingLeft: 33, width: "100%" }} />
+        </div>
+        {FILTROS_APPS.map((f) => (
+          <button key={f.chave} onClick={() => setFiltro(f.chave)} style={chip(filtro === f.chave)}>{f.label}</button>
+        ))}
+      </div>
+
+      <div style={{ ...card, padding: 0, overflowX: "auto" }}>
+        <table style={{ width: "100%", minWidth: 720, borderCollapse: "collapse", fontSize: 12.5 }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: "24%" }}>Prato</th>
+              <th style={{ ...th, textAlign: "right", background: "#F5F0E2" }}>Balcão / cardápio</th>
+              {APPS.map((a) => <th key={a.chave} style={{ ...th, textAlign: "right" }}>{a.label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {visiveis.map((l) => (
+              <tr key={l.prato.id} style={{ borderTop: "1px solid #F0EBDD" }}>
+                <td style={{ ...td, verticalAlign: "top", color: "#22231F" }}>
+                  <b>{l.prato.nome}</b>
+                  <div style={rotuloMini}>
+                    {l.temCusto ? `custo ${brl(l.prato.custo)}` : "sem ficha técnica"} · {Math.round(l.totalApps)} nos apps
+                  </div>
+                </td>
+                <td style={{ ...td, verticalAlign: "top", textAlign: "right", background: "#FCFAF4" }}>
+                  <div style={{ fontWeight: 800, fontSize: 13.5 }}>{l.balcao > 0 ? brl(l.balcao) : "—"}</div>
+                  <div style={{ fontSize: 11.5, marginTop: 2, color: corMargem(l.margemBalcao) }}>
+                    {l.margemBalcao == null ? "margem —" : `sobra ${brl(l.sobraBalcao)} · ${pct(l.margemBalcao)}`}
+                  </div>
+                </td>
+                {APPS.map((a) => {
+                  const c = l.celulas[a.chave];
+                  if (!c) return <td key={a.chave} style={{ ...td, verticalAlign: "top", textAlign: "right", color: "#B4AE9C" }}>não vendeu</td>;
+                  const igual = l.balcao > 0 && Math.abs(c.diferenca) <= 0.005;
+                  const barato = l.balcao > 0 && c.diferenca < -0.005;
+                  return (
+                    <td key={a.chave} style={{ ...td, verticalAlign: "top", textAlign: "right" }}>
+                      <div style={{ fontWeight: 800, fontSize: 13.5 }}>{brl(c.preco)}</div>
+                      <div style={rotuloMini}>{Math.round(c.total)} {Math.round(c.total) === 1 ? "vendido" : "vendidos"}</div>
+                      <div style={{ fontSize: 11.5, marginTop: 2, color: corMargem(c.margem) }}>
+                        {c.margem == null ? `chegam ${brl(c.chega)}` : `sobra ${brl(c.sobra)} · ${pct(c.margem)}`}
+                      </div>
+                      {barato && (
+                        <span style={{ display: "inline-block", fontSize: 10, fontWeight: 700, background: "#FBE3DE",
+                                       color: "#8E2420", borderRadius: 6, padding: "1px 5px", marginTop: 3 }}>
+                          {brl(-c.diferenca)} abaixo do balcão
+                        </span>
+                      )}
+                      {igual && (
+                        <span style={{ display: "inline-block", fontSize: 10, fontWeight: 700, background: "#F0EBDD",
+                                       color: "#55534A", borderRadius: 6, padding: "1px 5px", marginTop: 3 }}>
+                          mesmo preço do balcão
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            {visiveis.length === 0 && (
+              <tr><td colSpan={2 + APPS.length} style={{ ...td, color: "#8A8778" }}>Nenhum prato com esse filtro.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {semPar.length > 0 && (
+        <div style={{ fontSize: 12, color: "#55534A", marginTop: 10 }}>
+          <button onClick={() => setVerSemPar((v) => !v)}
+            style={{ border: "none", background: "transparent", padding: 0, cursor: "pointer", color: "#854F0B",
+                     fontWeight: 700, fontFamily: "inherit", fontSize: 12 }}>
+            {semPar.length} {semPar.length === 1 ? "item dos apps não achou" : "itens dos apps não acharam"} prato no painel
+            {verSemPar ? " ▴" : " ▾"}
+          </button>
+          {verSemPar && (
+            <div style={{ marginTop: 5, lineHeight: 1.6 }}>
+              {semPar.map(([nome, q]) => `${nome} (${Math.round(q)})`).join(" · ")}
+              <div style={{ color: "#8A8778" }}>
+                O nome no app é diferente do nome no painel. Fica de fora até os dois baterem.
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div style={{ fontSize: 11, color: "#8A8778", marginTop: 10, lineHeight: 1.6 }}>
+        <b>Como se lê:</b> "preço" é o que o cliente pagou no app pelo item, tirado dos pedidos do CardápioWeb dos
+        últimos {DIAS_APPS} dias (o preço que mais vendeu). "Sobra" é o que fica depois de o app levar a parte dele
+        e de pagar o custo da ficha: preço × (1 − % do app) − custo. A margem é sobre o preço do app. Prato sem ficha
+        técnica mostra só quanto chega, porque o custo dele é desconhecido. Nada aqui é gravado: o preço no app só
+        muda quando você muda lá, no portal de cada um. As colunas iFood e Keeta calculadas da aba "Tabela de preços"
+        continuam lá, como sugestão.
+      </div>
     </div>
   );
 }
