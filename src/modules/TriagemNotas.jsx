@@ -273,7 +273,9 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
 
   if (!pendentes.length) return null;
 
-  const formaDe = (t) => formas[t.d.id] ?? (t.jeito?.forma || "");
+  // A forma que veio no XML da nota (e-mail, migração 258) vale mais que o
+  // costume do fornecedor: ela está escrita na própria nota.
+  const formaDe = (t) => formas[t.d.id] ?? (t.d.forma_pagamento_sugerida || t.jeito?.forma || "");
   const prontas = (triagem || []).filter((t) => t.grupo === "pronta");
   const falta = (triagem || []).filter((t) => t.grupo === "falta");
   const olhe = (triagem || []).filter((t) => t.grupo === "olhe");
@@ -295,7 +297,8 @@ export default function TriagemNotas({ documentos, onAbrir, onMudou, onExcluir }
       itens: t.itens,
       insumos: base.insumos,
       formaPagamento: forma,
-      vencimentoBoleto: forma === "boleto" ? somarDias(dataNota, prazo) : "",
+      vencimentoBoleto: forma === "boleto"
+        ? (t.d.parcelas?.[0]?.vencimento || somarDias(dataNota, prazo)) : "",
       competencia: mesSugerido(t.d),
       fornecedor: { id: t.d.fornecedor_id || null, nome: t.d.fornecedor || "" },
       rotuloDestino,
