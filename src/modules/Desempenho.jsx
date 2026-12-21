@@ -569,7 +569,8 @@ function analisarCanais(linhas, tipos) {
     };
   });
   const entrega = validos.filter((r) => r.grupo !== "salao");
-  return { total, porNoite, despachoDelivery: medirGrupo(entrega).despacho };
+  const listas = Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, validos.filter((r) => r.grupo === g.chave)]));
+  return { total, porNoite, listas, despachoDelivery: medirGrupo(entrega).despacho };
 }
 
 // Tipo de cada pedido (delivery, retirada, mesa) vem do pedido completo.
@@ -706,26 +707,160 @@ function ListaPedidos({ pedidos, salao }) {
   );
 }
 
+// Todos os pedidos que passaram do limite, com quanto passou (21/12/2026).
+// Salão: só a cozinha. Delivery: cozinha e espera do motoboy.
+function PassaramLista({ pedidos, salao }) {
+  const linhas = (pedidos || []).map((r) => {
+    const coz = minutos(r.aceito_em, r.pronto_em);
+    const esp = salao ? null : minutos(r.pronto_em, r.saiu_em);
+    const c = coz !== null && coz > 0 && coz <= 120 ? coz : null;
+    const e = esp !== null && esp >= 0 && esp <= 120 ? esp : null;
+    const pc = c !== null && c > LIMITES.preparo ? c - LIMITES.preparo : 0;
+    const pe = e !== null && e > LIMITES.despacho ? e - LIMITES.despacho : 0;
+    return { r, c, e, pc, pe, nomes: [...new Set((r.itens || []).map((i) => i.nome).filter(Boolean))] };
+  });
+  // Por faixa de hora do aceite: quantos passaram de quantos medidos.
+  const faixaDe = (iso) => {
+    if (!iso) return null;
+    const h = Number(fmtHoraSP.format(new Date(iso)));
+    return h < 5 ? "madrugada" : `${h}h`;
+  };
+  const porHora = {};
+  for (const l of linhas) {
+    if (l.c === null && l.e === null) continue;
+    const f = faixaDe(l.r.aceito_em);
+    if (!f) continue;
+    const x = (porHora[f] ||= { medidos: 0, passou: 0 });
+    x.medidos += 1;
+    if (l.pc > 0 || l.pe > 0) x.passou += 1;
+  }
+  const ordemFaixa = (f) => (f === "madrugada" ? 99 : parseInt(f, 10));
+  const faixas = Object.entries(porHora).sort((a, b) => ordemFaixa(a[0]) - ordemFaixa(b[0]));
+  const piorFaixa = faixas.filter(([, x]) => x.medidos >= 3).sort((a, b) => b[1].passou / b[1].medidos - a[1].passou / a[1].medidos)[0];
+  const passaram = linhas.filter((l) => l.pc > 0 || l.pe > 0)
+    .sort((a, b) => (b.pc + b.pe) - (a.pc + a.pe));
+  const tdx = { padding: "6px 6px", borderBottom: "1px solid #F4EEE3", fontVariantNumeric: "tabular-nums", fontSize: 12.5 };
+  if (passaram.length === 0) {
+    return <div style={{ fontSize: 12.5, color: "#2F8F5B", padding: "6px 0" }}>Nenhum pedido passou do limite no período.</div>;
+  }
+  const passou = (v, extra) => (v === null ? <span style={{ color: "#8A8778" }}>—</span> : extra > 0
+    ? <span><b style={{ color: "#C4432B" }}>{Math.round(v)} min</b> <span style={{ color: "#C4432B", fontSize: 11.5 }}>(+{Math.round(extra)})</span></span>
+    : <span style={{ color: "#2F8F5B" }}>{Math.round(v)} min</span>);
+  return (
+    <>
+    {faixas.length > 0 && (
+      <div style={{ marginBottom: 10 }}>
+        <div style={{ fontSize: 11.5, color: "#6B6558", marginBottom: 5 }}>
+          Em que horário passam mais · passaram / medidos{piorFaixa ? ` · pior horário: ${piorFaixa[0]}` : ""}
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {faixas.map(([f, x]) => {
+            const t = x.medidos ? x.passou / x.medidos : 0;
+            const cor = t >= 0.5 ? "#C4432B" : t >= 0.25 ? "#B7791F" : "#2F8F5B";
+            return (
+              <div key={f} style={{ border: `1px solid ${cor}`, borderRadius: 8, padding: "4px 9px", fontSize: 12, minWidth: 64, textAlign: "center",
+                                    background: piorFaixa && piorFaixa[0] === f ? "#FDECEA" : "#FFFFFF" }}>
+                <div style={{ fontWeight: 800 }}>{f}</div>
+                <div style={{ color: cor, fontWeight: 700 }}>{x.passou}/{x.medidos}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    )}
+    <div style={{ overflowX: "auto", maxHeight: 420, overflowY: "auto", border: "1px solid #F0EBDD", borderRadius: 8 }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 600 }}>
+        <thead>
+          <tr style={{ position: "sticky", top: 0, background: "#FFFDF8" }}>
+            <th style={{ ...th, fontSize: 11 }}>Noite</th>
+            <th style={{ ...th, fontSize: 11 }}>Pedido</th>
+            <th style={{ ...th, fontSize: 11 }}>Itens</th>
+            <th style={{ ...th, fontSize: 11 }}>Horários</th>
+            <th style={{ ...th, fontSize: 11, textAlign: "right" }}>Cozinha</th>
+            {!salao && <th style={{ ...th, fontSize: 11, textAlign: "right" }}>Esperou motoboy</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {passaram.map((l) => (
+            <tr key={l.r.pedido_id}>
+              <td style={{ ...tdx, whiteSpace: "nowrap" }}>{diaDaSemana(l.r.dia)} {dataCurta(l.r.dia)}</td>
+              <td style={{ ...tdx, fontWeight: 700 }}>#{l.r.referencia || String(l.r.pedido_id).slice(-5)}</td>
+              <td style={{ ...tdx, color: "#6B6558", maxWidth: 240 }}>{l.nomes.join(", ") || "—"}</td>
+              <td style={{ ...tdx, color: "#6B6558", whiteSpace: "nowrap", fontSize: 11.5 }}>
+                aceito {horaCurta(l.r.aceito_em)} · pronto {horaCurta(l.r.pronto_em)}{!salao && ` · saiu ${horaCurta(l.r.saiu_em)}`}
+              </td>
+              <td style={{ ...tdx, textAlign: "right", whiteSpace: "nowrap" }}>{passou(l.c, l.pc)}</td>
+              {!salao && <td style={{ ...tdx, textAlign: "right", whiteSpace: "nowrap" }}>{passou(l.e, l.pe)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    </>
+  );
+}
+
 function SalaoDelivery({ c }) {
   const [aberto, setAberto] = useState(null);
   const s = c.total.salao;
   return (
     <>
       <div style={{ ...cardStyle, marginBottom: 12 }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-          <span style={{ fontSize: 15, fontWeight: 800 }}>Salão</span>
-          <span style={{ fontSize: 12, color: "#6B6558" }}>pronto = entregue (bateu o sino, foi pra mesa)</span>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+          <span style={{ fontSize: 15, fontWeight: 800 }}>O caminho do salão</span>
+          <span style={{ fontSize: 12, color: "#8A8778" }}>bateu o sino = foi pra mesa</span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
-          <Indicador label={'"Pronto" marcado'} valor={`${s.comPronto} de ${s.fluxo} · ${fmtPct(s.pct)}`} cor={corPct(s.pct, 0.9, 0.7)} nota="meta: 90%" />
-          <Indicador label="Tempo na cozinha" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, LIMITES.preparo)} nota="mediana" />
-          <Indicador label={`Acima de ${LIMITES.preparo} min`} valor={fmtPct(s.acima)} cor={corAcima(s.acima)} nota={LIMITES.daMeta ? "meta do Placar" : "limite padrão"} />
-        </div>
-        {s.semKds > 0 && (
-          <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
-            {s.semKds} {s.semKds === 1 ? "comanda lançada já fechada no caixa não passa" : "comandas lançadas já fechadas no caixa não passam"} pelo KDS e {s.semKds === 1 ? "fica" : "ficam"} fora da conta.
-          </div>
+
+        <div style={{ fontSize: 12, color: "#6B6558", marginBottom: 6 }}>Quantas comandas foram medidas</div>
+        {(() => {
+          const total = s.pedidos || 1;
+          const faltou = Math.max(0, s.fluxo - s.comPronto);
+          const barra = (n, fundo, cor, texto, nota, corNota) => (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ width: `${Math.max(18, (n / total) * 100)}%`, background: fundo, color: cor, borderRadius: 5,
+                            padding: "5px 9px", fontSize: 12.5, whiteSpace: "nowrap", boxSizing: "border-box" }}>
+                <b>{n}</b> {texto}
+              </div>
+              {nota && <span style={{ fontSize: 11.5, color: corNota || "#6B6558" }}>{nota}</span>}
+            </div>
+          );
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 5, marginBottom: 16 }}>
+              {barra(s.pedidos, "#F1ECE0", "#3D3B34", "comandas no salão, balcão e retirada")}
+              {s.semKds > 0 && barra(s.semKds, "#DCD6C8", "#3D3B34", "lançadas já fechadas no caixa", "não passam pelo KDS")}
+              {barra(s.fluxo, "#BFD6EE", "#1F3F60", "foram para o KDS")}
+              {barra(s.comPronto, s.pct >= 0.9 ? "#2F8F5B" : "#C4432B", "#FFFFFF", 'com "pronto"',
+                `${fmtPct(s.pct)} · meta 90%${faltou ? ` · ${faltou} bateram o sino e não marcaram` : ""}`,
+                s.pct >= 0.9 ? "#2F8F5B" : "#A32D2D")}
+            </div>
+          );
+        })()}
+
+        <div style={{ fontSize: 12, color: "#6B6558", marginBottom: 6 }}>Tempo da cozinha até a mesa · metade das comandas</div>
+        {s.preparo == null ? (
+          <div style={{ fontSize: 12.5, color: "#8A8778" }}>Sem comandas com "pronto" no período.</div>
+        ) : (
+          <>
+            <div style={{ position: "relative", height: 40, background: "#F4EEE3", borderRadius: 8 }}>
+              <div style={{ position: "absolute", left: 0, top: 0, bottom: 0,
+                            width: `${Math.max(14, Math.min(100, (s.preparo / Math.max(LIMITES.preparo, s.preparo)) * 100))}%`,
+                            background: s.preparo > LIMITES.preparo ? "#C4432B" : "#2F8F5B", borderRadius: 8, color: "#FFFFFF",
+                            padding: "4px 9px", boxSizing: "border-box", lineHeight: 1.15 }}>
+                <div style={{ fontSize: 10.5 }}>cozinha → mesa</div>
+                <div style={{ fontSize: 14, fontWeight: 800 }}>{Math.round(s.preparo)} min</div>
+              </div>
+              <div style={{ position: "absolute", left: `${Math.min(100, (LIMITES.preparo / Math.max(LIMITES.preparo, s.preparo)) * 100)}%`,
+                            top: -4, bottom: -4, borderLeft: "2px dashed #C4432B" }} />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "#6B6558", marginTop: 4 }}>
+              <span>{fmtPct(s.acima)} das comandas passaram de {LIMITES.preparo} min</span>
+              <span style={{ color: "#A32D2D" }}>limite {LIMITES.preparo}{LIMITES.daMeta ? " · meta do Placar" : ""}</span>
+            </div>
+          </>
         )}
+
+        <div style={{ fontSize: 12, color: "#6B6558", margin: "14px 0 6px" }}>Comandas que passaram do limite · da que mais passou para a que menos passou</div>
+        <PassaramLista pedidos={c.listas.salao} salao />
       </div>
 
       <div style={{ ...cardStyle, marginBottom: 12 }}>
@@ -738,7 +873,19 @@ function SalaoDelivery({ c }) {
           <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: "#C4432B", verticalAlign: -1, marginRight: 4 }} />passou do limite</span>
           <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: "#BFD6EE", verticalAlign: -1, marginRight: 4 }} />na rua</span>
         </div>
-        {GRUPOS_CANAL.filter((g) => g.chave !== "salao").map((g) => <CaminhoDelivery key={g.chave} g={g} m={c.total[g.chave]} />)}
+        {GRUPOS_CANAL.filter((g) => g.chave !== "salao").map((g) => (
+          <div key={g.chave}>
+            <CaminhoDelivery g={g} m={c.total[g.chave]} />
+            <button onClick={() => setAberto(aberto === `passou-${g.chave}` ? null : `passou-${g.chave}`)}
+              style={{ border: "1px solid #E8E2D2", background: "#FFFFFF", borderRadius: 8, padding: "6px 11px", fontSize: 12.5,
+                       fontWeight: 700, cursor: "pointer", fontFamily: "inherit", margin: "-8px 0 14px" }}>
+              {aberto === `passou-${g.chave}` ? "esconder" : "ver"} os pedidos de {g.label.toLowerCase()} que passaram do limite
+            </button>
+            {aberto === `passou-${g.chave}` && (
+              <div style={{ margin: "-6px 0 16px" }}><PassaramLista pedidos={c.listas[g.chave]} /></div>
+            )}
+          </div>
+        ))}
         <div style={{ fontSize: 12, color: "#6B6558", lineHeight: 1.55 }}>
           Cozinha: do aceite ao "pronto". Esperando motoboy: do "pronto" até sair. Na rua: da saída até o pedido ser concluído.
           Limites{LIMITES.daMeta ? " de Placar → Metas" : " padrão"}: cozinha {LIMITES.preparo} min; motoboy {LIMITES.despacho} min
