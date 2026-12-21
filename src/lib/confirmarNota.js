@@ -14,6 +14,9 @@
 //   3. a nota fica "confirmado", com o valor somado dos itens;
 //   4. uma linha em Contas a Pagar por centro de custo (estoque, limpeza…):
 //      boleto entra pendente, com vencimento; o resto entra pago.
+//      Nota que chegou por e-mail com o XML (migração 258) traz as
+//      parcelas do boleto: aí cada centro vira uma linha POR PARCELA, cada
+//      uma com o seu vencimento, repartida na proporção do valor da parcela.
 //
 // As travas (item sem produto, unidade diferente, valor implausível) ficam
 // em quem chama: cada tela mostra o motivo do jeito dela.
@@ -119,27 +122,42 @@ export async function confirmarNota({ documento, itens, insumos, formaPagamento,
   const vencimento = ehBoleto ? (vencimentoBoleto || dataDaNota) : dataDaNota;
   const nomeForn = fornecedor?.nome || "fornecedor não identificado";
   const maiorIdx = reparticao.lista.reduce((m, g, i, arr) => (g.valor > arr[m].valor ? i : m), 0);
-  const linhas = reparticao.lista.map((g, i) => {
-    const valor = round2(g.valor + (i === maiorIdx ? reparticao.semGrupo : 0));
-    return {
-      documento_compra_id: documento.id,
-      fornecedor_id: fornecedor?.id || null,
-      fornecedor_nome: fornecedor?.nome || null,
-      descricao: g.centro === "insumos"
-        ? `Nota fiscal — ${nomeForn}`
-        : `Nota fiscal — ${nomeForn} · ${rotuloDestino(g.centro)}`,
-      valor_total: valor,
-      valor_pago: ehBoleto ? 0 : valor,
-      status: ehBoleto ? "pendente" : "pago",
-      forma_pagamento: formaPagamento,
-      categoria: "compra",
-      centro_custo: g.centro,
-      data_compra: documento.data_documento || hojeISO(),
-      data_vencimento: vencimento,
-      // Sempre dia 1: 20/08 e 31/08 são o mesmo agosto.
-      competencia: competencia ? `${competencia}-01` : null,
-      criado_por: userData?.user?.id,
-    };
+  // Parcelas do XML (só para boleto, e só se houver mais de uma — com uma
+  // só vale o vencimento escolhido na tela).
+  const parcelas = ehBoleto && Array.isArray(documento.parcelas)
+    ? documento.parcelas.filter((p) => p && p.vencimento && Number(p.valor) > 0)
+    : [];
+  const somaParcelas = parcelas.reduce((s, p) => s + Number(p.valor), 0);
+  const fatias = parcelas.length > 1 && somaParcelas > 0
+    ? parcelas.map((p, n) => ({ vencimento: p.vencimento, parte: Number(p.valor) / somaParcelas, rotulo: ` · parcela ${n + 1}/${parcelas.length}` }))
+    : [{ vencimento, parte: 1, rotulo: "" }];
+  const linhas = reparticao.lista.flatMap((g, i) => {
+    const valorGrupo = round2(g.valor + (i === maiorIdx ? reparticao.semGrupo : 0));
+    let restante = valorGrupo;
+    return fatias.map((f, n) => {
+      // a última parcela leva o arredondamento, para o total bater no centavo
+      const valor = n === fatias.length - 1 ? round2(restante) : round2(valorGrupo * f.parte);
+      restante = round2(restante - valor);
+      return {
+        documento_compra_id: documento.id,
+        fornecedor_id: fornecedor?.id || null,
+        fornecedor_nome: fornecedor?.nome || null,
+        descricao: (g.centro === "insumos"
+          ? `Nota fiscal — ${nomeForn}`
+          : `Nota fiscal — ${nomeForn} · ${rotuloDestino(g.centro)}`) + f.rotulo,
+        valor_total: valor,
+        valor_pago: ehBoleto ? 0 : valor,
+        status: ehBoleto ? "pendente" : "pago",
+        forma_pagamento: formaPagamento,
+        categoria: "compra",
+        centro_custo: g.centro,
+        data_compra: documento.data_documento || hojeISO(),
+        data_vencimento: f.vencimento,
+        // Sempre dia 1: 20/08 e 31/08 são o mesmo agosto.
+        competencia: competencia ? `${competencia}-01` : null,
+        criado_por: userData?.user?.id,
+      };
+    });
   });
   if (linhas.length > 0) {
     const { error } = await supabase.from("contas_pagar").insert(linhas);
