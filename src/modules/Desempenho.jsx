@@ -428,8 +428,26 @@ function analisarEntrega(linhas, entregas) {
 // pedidos_cache): "delivery" é delivery; mesa, balcão e retirada contam
 // como salão. Pedido sem tipo guardado cai pelo canal.
 // ---------------------------------------------------------------------
-const VERMELHO_PREPARO = 12;   // setor_sla: vermelho a partir de 12 min
-const VERMELHO_DESPACHO = 10;  // producao_config: despacho vermelho a partir de 10 min
+// Limites do vermelho: vêm das Metas do Placar (21/12/2026), pra régua ser
+// uma só. Cozinha = "Tempo de cozinha (todos)" (tempo_lanche). Motoboy =
+// "Tempo até sair" (tempo_saida, do aceite à saída) menos o tempo de
+// cozinha: o que sobra é o tanto que o pedido pode esperar pronto.
+// Enquanto as metas não chegam (ou sem permissão pra lê-las), vale 12 e 10.
+const LIMITES = { preparo: 12, despacho: 10, daMeta: false };
+async function carregarLimites() {
+  const hoje = new Date(Date.now() - 5 * 3600 * 1000);
+  const dia = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}-${String(hoje.getDate()).padStart(2, "0")}`;
+  const { data, error } = await supabase.rpc("placar_resumo", { p_inicio: dia, p_fim: dia });
+  const m = !error && data?.metas ? data.metas : null;
+  const lanche = Number(m?.tempo_lanche);
+  const saida = Number(m?.tempo_saida);
+  if (lanche > 0) {
+    LIMITES.preparo = lanche;
+    LIMITES.despacho = saida > lanche ? saida - lanche : LIMITES.despacho;
+    LIMITES.daMeta = true;
+  }
+  return { ...LIMITES };
+}
 const CANAIS_APP = new Set(["ifood", "food99", "keeta", "rappi"]);
 const GRUPOS_CANAL = [
   { chave: "salao",   label: "Salão",            nota: "pronto = entregue (bateu o sino, foi pra mesa)" },
@@ -460,9 +478,9 @@ function medirGrupo(lista) {
     comPronto: preparo.length,
     pct: fluxo.length ? preparo.length / fluxo.length : null,
     preparo: mediana(preparo),
-    acima: preparo.length ? preparo.filter((m) => m > VERMELHO_PREPARO).length / preparo.length : null,
+    acima: preparo.length ? preparo.filter((m) => m > LIMITES.preparo).length / preparo.length : null,
     despacho: mediana(despacho),
-    despachoAcima: despacho.length ? despacho.filter((m) => m > VERMELHO_DESPACHO).length / despacho.length : null,
+    despachoAcima: despacho.length ? despacho.filter((m) => m > LIMITES.despacho).length / despacho.length : null,
     despachoN: despacho.length,
   };
 }
@@ -560,13 +578,13 @@ function ListaPedidos({ pedidos, salao }) {
     <div style={{ background: "#FFFDF8", border: "1px solid #EFE9DA", borderRadius: 10, padding: "10px 12px", margin: "0 4px" }}>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11.5, color: "#6B6558", marginBottom: 8 }}>
         <span><span style={quadrado("#2F8F5B")} />cozinha no tempo</span>
-        <span><span style={quadrado("#C4432B")} />cozinha passou de {VERMELHO_PREPARO} min</span>
+        <span><span style={quadrado("#C4432B")} />cozinha passou de {LIMITES.preparo} min</span>
         {!salao && <span><span style={quadrado("#8DB8E6")} />esperando o motoboy</span>}
-        <span style={{ color: "#C4432B" }}>┆ {VERMELHO_PREPARO} min</span>
+        <span style={{ color: "#C4432B" }}>┆ {LIMITES.preparo} min</span>
       </div>
       {linhas.map((l) => {
         const abertoAqui = aberto === l.r.pedido_id;
-        const corCoz = l.coz !== null && l.coz > VERMELHO_PREPARO ? "#C4432B" : "#2F8F5B";
+        const corCoz = l.coz !== null && l.coz > LIMITES.preparo ? "#C4432B" : "#2F8F5B";
         return (
           <div key={l.r.pedido_id} style={{ borderTop: "1px solid #F4EEE3" }}>
             <div onClick={() => setAberto(abertoAqui ? null : l.r.pedido_id)}
@@ -597,7 +615,7 @@ function ListaPedidos({ pedidos, salao }) {
                       </div>
                     )}
                   </div>
-                  <div style={{ position: "absolute", left: pctDe(VERMELHO_PREPARO), top: -3, bottom: -3,
+                  <div style={{ position: "absolute", left: pctDe(LIMITES.preparo), top: -3, bottom: -3,
                                 borderLeft: "1.5px dashed #C4432B" }} />
                 </div>
               )}
@@ -628,9 +646,9 @@ function SalaoDelivery({ c }) {
       <tr key={g.chave}>
         <td style={{ ...td, fontWeight: 700 }}>{g.label}<div style={{ fontSize: 11, color: "#8A8778", fontWeight: 400 }}>{g.nota}</div></td>
         <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corPct(m.pct, 0.9, 0.7) }}>{m.comPronto} de {m.fluxo} · {fmtPct(m.pct)}</td>
-        <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, VERMELHO_PREPARO) }}>{fmtMin(m.preparo)}</td>
+        <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, LIMITES.preparo) }}>{fmtMin(m.preparo)}</td>
         <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
-        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corMin(m.despacho, VERMELHO_DESPACHO) }}>{fmtMin(m.despacho)}</td>
+        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corMin(m.despacho, LIMITES.despacho) }}>{fmtMin(m.despacho)}</td>
       </tr>
     );
   };
@@ -643,8 +661,8 @@ function SalaoDelivery({ c }) {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
           <Indicador label={'"Pronto" marcado'} valor={`${s.comPronto} de ${s.fluxo} · ${fmtPct(s.pct)}`} cor={corPct(s.pct, 0.9, 0.7)} nota="meta: 90%" />
-          <Indicador label="Tempo na cozinha" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, VERMELHO_PREPARO)} nota="mediana" />
-          <Indicador label={`Acima de ${VERMELHO_PREPARO} min`} valor={fmtPct(s.acima)} cor={corAcima(s.acima)} nota="vermelho do SLA" />
+          <Indicador label="Tempo na cozinha" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, LIMITES.preparo)} nota="mediana" />
+          <Indicador label={`Acima de ${LIMITES.preparo} min`} valor={fmtPct(s.acima)} cor={corAcima(s.acima)} nota={LIMITES.daMeta ? "meta do Placar" : "limite padrão"} />
         </div>
         {s.semKds > 0 && (
           <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
@@ -661,14 +679,14 @@ function SalaoDelivery({ c }) {
               <th style={th}></th>
               <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
               <th style={{ ...th, textAlign: "right" }}>Tempo na cozinha</th>
-              <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
+              <th style={{ ...th, textAlign: "right" }}>Acima de {LIMITES.preparo} min</th>
               <th style={{ ...th, textAlign: "right" }}>Esperando o motoboy</th>
             </tr>
           </thead>
           <tbody>{GRUPOS_CANAL.filter((g) => g.chave !== "salao").map(linhaDelivery)}</tbody>
         </table>
         <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
-          Esperando o motoboy: do "pronto" até sair. Vermelho acima de {VERMELHO_DESPACHO} min. Salão e retirada não entram aqui.
+          Esperando o motoboy: do "pronto" até sair. Vermelho acima de {LIMITES.despacho} min{LIMITES.daMeta ? ` (meta "Tempo até sair" menos ${LIMITES.preparo} min de cozinha)` : ""}. Salão e retirada não entram aqui. As regras vêm de Placar → Metas.
         </div>
       </div>
 
@@ -685,7 +703,7 @@ function SalaoDelivery({ c }) {
                 <th style={th}></th>
                 <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
                 <th style={{ ...th, textAlign: "right" }}>Tempo na cozinha</th>
-                <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
+                <th style={{ ...th, textAlign: "right" }}>Acima de {LIMITES.preparo} min</th>
                 <th style={{ ...th, textAlign: "right" }}>Esperando o motoboy</th>
                 <th style={th}></th>
               </tr>
@@ -703,9 +721,9 @@ function SalaoDelivery({ c }) {
                     <td style={{ ...td, fontWeight: 700 }}>{i === 0 ? `${diaDaSemana(n.dia)} ${dataCurta(n.dia)}` : ""}</td>
                     <td style={td}>{g.label}</td>
                     <td style={{ ...td, textAlign: "right", color: corPct(m.pct, 0.9, 0.7), fontWeight: 700 }}>{m.fluxo ? `${m.comPronto} de ${m.fluxo} · ${fmtPct(m.pct)}` : "—"}</td>
-                    <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, VERMELHO_PREPARO) }}>{fmtMin(m.preparo)}</td>
+                    <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, LIMITES.preparo) }}>{fmtMin(m.preparo)}</td>
                     <td style={{ ...td, textAlign: "right", color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
-                    <td style={{ ...td, textAlign: "right", color: g.chave === "salao" ? "#8A8778" : corMin(m.despacho, VERMELHO_DESPACHO) }}>
+                    <td style={{ ...td, textAlign: "right", color: g.chave === "salao" ? "#8A8778" : corMin(m.despacho, LIMITES.despacho) }}>
                       {g.chave === "salao" ? "—" : fmtMin(m.despacho)}
                     </td>
                     <td style={{ ...td, width: 24, color: "#8A8778", fontSize: 16 }}>{aberta ? "▾" : "›"}</td>
@@ -773,7 +791,14 @@ function Analise({ setores, editar, aoMapear }) {
 
   const a = useMemo(() => analisar(linhas, setores), [linhas, setores]);
   const ent = useMemo(() => analisarEntrega(linhas, entregas), [linhas, entregas]);
-  const canais = useMemo(() => analisarCanais(linhas, tipos), [linhas, tipos]);
+  const [limites, setLimites] = useState(() => ({ ...LIMITES }));
+  useEffect(() => {
+    let vivo = true;
+    carregarLimites().then((l) => { if (vivo) setLimites(l); });
+    return () => { vivo = false; };
+  }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const canais = useMemo(() => analisarCanais(linhas, tipos), [linhas, tipos, limites]);
 
   // Quem estava em cada estação: {estacao: {nome: noites}} e {dia: {estacao: [nomes]}}
   const { noitesPorPessoa, escalaDaNoite, diasComEscala } = useMemo(() => {
