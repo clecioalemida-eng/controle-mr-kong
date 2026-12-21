@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Loader2, AlertTriangle, CheckCircle2, XCircle, Plus, Trash2, Send, PlugZap, Save, Sparkles,
 } from "lucide-react";
@@ -136,39 +136,70 @@ function ConexaoKong({ editar }) {
   }, []);
   useEffect(() => { carregar(); }, [carregar]);
 
-  const conectar = async () => {
-    setErro(""); setMsg(""); setTrabalhando(true);
+  // A janela da Meta é um pop-up. O Safari só deixa abrir pop-up no mesmo
+  // instante do clique: se o painel esperar a internet antes de abrir, ele
+  // bloqueia em silêncio e o botão fica girando. Por isso os dados da conexão
+  // e o SDK do Facebook são carregados ANTES, assim que o cartão aparece, e o
+  // clique só abre a janela.
+  const [prep, setPrep] = useState(null); // { info, FB } quando pronto
+  const preparando = useRef(false);
+  const preparar = useCallback(async () => {
+    if (preparando.current) return;
+    preparando.current = true;
     try {
       const { data: info, error } = await supabase.functions.invoke("whatsapp-agente", { body: { acao: "conexao_info" } });
       if (error) throw new Error(await lerErroDaFuncao(error));
       if (!info?.config_id) throw new Error("Falta o ID da configuração (migração 129).");
       const FB = await carregarSdkFacebook();
       FB.init({ appId: info.app_id, autoLogAppEvents: true, xfbml: false, version: info.versao || "v23.0" });
+      setPrep({ info, FB });
+    } catch (e) {
+      setErro(String(e?.message || e));
+    } finally {
+      preparando.current = false;
+    }
+  }, []);
+  const precisaConectar = editar && st && !st.ativo;
+  useEffect(() => { if (precisaConectar && !prep) preparar(); }, [precisaConectar, prep, preparar]);
 
-      // a janela da Meta avisa por mensagem quando termina (com a conta do WhatsApp)
-      let sessao = null;
-      const ouvir = (ev) => {
+  const conectar = () => {
+    setErro(""); setMsg("");
+    if (!prep) {
+      setErro("A janela da Meta ainda está carregando. Espere uns segundos e clique de novo.");
+      preparar();
+      return;
+    }
+    const { info, FB } = prep;
+
+    // a janela da Meta avisa por mensagem quando termina (com a conta do WhatsApp)
+    let sessao = null;
+    const ouvir = (ev) => {
+      try {
         if (!/facebook\.com$/.test(new URL(ev.origin).hostname)) return;
-        try {
-          const d = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
-          if (d?.type !== "WA_EMBEDDED_SIGNUP") return;
-          if (String(d.event || "").startsWith("FINISH")) sessao = d.data || {};
-          if (d.event === "CANCEL") sessao = { cancelado: true, etapa: d.data?.current_step, erro: d.data?.error_message };
-        } catch { /* outras mensagens da página */ }
-      };
-      window.addEventListener("message", ouvir);
+        const d = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+        if (d?.type !== "WA_EMBEDDED_SIGNUP") return;
+        if (String(d.event || "").startsWith("FINISH")) sessao = d.data || {};
+        if (d.event === "CANCEL") sessao = { cancelado: true, etapa: d.data?.current_step, erro: d.data?.error_message };
+      } catch { /* outras mensagens da página */ }
+    };
+    window.addEventListener("message", ouvir);
+    setTrabalhando(true);
 
-      const code = await new Promise((ok) => {
-        FB.login((r) => ok(r?.authResponse?.code || null), {
-          config_id: info.config_id,
-          response_type: "code",
-          override_default_response_type: true,
-          extras: { setup: {}, featureType: "whatsapp_business_app_onboarding", sessionInfoVersion: "3" },
-        });
-      });
+    // FB.login chamado aqui mesmo, sem esperar nada antes: é isso que o Safari aceita
+    FB.login((r) => { terminarConexao(info, r?.authResponse?.code || null, () => sessao, ouvir); }, {
+      config_id: info.config_id,
+      response_type: "code",
+      override_default_response_type: true,
+      extras: { setup: {}, featureType: "whatsapp_business_app_onboarding", sessionInfoVersion: "3" },
+    });
+  };
+
+  const terminarConexao = async (info, code, lerSessao, ouvir) => {
+    try {
       // a mensagem da sessão pode chegar um pouco depois do login
-      for (let i = 0; i < 20 && !sessao; i++) await new Promise((r) => setTimeout(r, 250));
+      for (let i = 0; i < 20 && !lerSessao(); i++) await new Promise((r) => setTimeout(r, 250));
       window.removeEventListener("message", ouvir);
+      const sessao = lerSessao();
 
       if (sessao?.cancelado) throw new Error(sessao.erro || `Conexão cancelada${sessao.etapa ? ` na etapa ${sessao.etapa}` : ""}.`);
       if (!code) throw new Error("A janela da Meta foi fechada antes de terminar.");
