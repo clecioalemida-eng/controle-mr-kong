@@ -482,7 +482,76 @@ function medirGrupo(lista) {
     despacho: mediana(despacho),
     despachoAcima: despacho.length ? despacho.filter((m) => m > LIMITES.despacho).length / despacho.length : null,
     despachoN: despacho.length,
+    // Na rua: da saída até o pedido ser concluído (o entregador conclui).
+    rua: mediana(fluxo.map((r) => minutos(r.saiu_em, r.fechado_em)).filter((m) => m !== null && m >= 0 && m <= 240)),
+    // Do pedido feito até concluído.
+    total: mediana(lista.map((r) => minutos(r.criado_em || r.aceito_em, r.fechado_em)).filter((m) => m !== null && m >= 5 && m <= 240)),
   };
+}
+
+// Acima disso, "na rua" costuma ser pedido concluído na volta do motoboy.
+const RUA_SUSPEITA = 45;
+
+// Linha do tempo de um canal de delivery: cozinha → esperando motoboy → na rua.
+function CaminhoDelivery({ g, m }) {
+  const app = g.chave === "apps";
+  const coz = m.preparo, esp = m.despacho, rua = m.rua;
+  const partes = [
+    { nome: "cozinha", v: coz, limite: LIMITES.preparo, acima: m.acima },
+    { nome: "esperando motoboy", v: esp, limite: LIMITES.despacho, acima: m.despachoAcima },
+    { nome: app ? "na rua · entregador do app" : "na rua · nosso motoboy", v: rua, limite: null, suspeito: !app && rua != null && rua > RUA_SUSPEITA },
+  ];
+  const soma = partes.reduce((a, p) => a + (p.v || 0), 0) || 1;
+  const corPct = m.pct == null ? "#8A8778" : m.pct >= 0.9 ? "#2F8F5B" : m.pct >= 0.7 ? "#B7791F" : "#C4432B";
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+        <span style={{ fontSize: 14.5, fontWeight: 800 }}>{g.label}</span>
+        <span style={{ fontSize: 12.5, fontWeight: 700, color: corPct }}>
+          "pronto" marcado em {m.pct == null ? "—" : `${Math.round(m.pct * 100)}%`} · {m.comPronto} de {m.fluxo}
+        </span>
+      </div>
+      {coz == null && esp == null ? (
+        <div style={{ fontSize: 12.5, color: "#8A8778" }}>Sem pedidos com "pronto" marcado no período.</div>
+      ) : (
+        <>
+          <div style={{ display: "flex", height: 40, borderRadius: 8, overflow: "hidden" }}>
+            {partes.map((p, i) => {
+              if (p.v == null) return null;
+              const ruim = p.limite != null ? p.v > p.limite : p.suspeito;
+              const fundo = p.limite == null && !p.suspeito ? "#BFD6EE" : ruim ? "#C4432B" : "#2F8F5B";
+              const texto = p.limite == null && !p.suspeito ? "#1F3F60" : "#FFFFFF";
+              return (
+                <div key={i} title={p.nome} style={{ width: `${Math.max(14, (p.v / soma) * 100)}%`, background: fundo, color: texto,
+                                                      padding: "4px 8px", boxSizing: "border-box", lineHeight: 1.15, overflow: "hidden", whiteSpace: "nowrap" }}>
+                  <div style={{ fontSize: 10.5 }}>{p.nome}</div>
+                  <div style={{ fontSize: 14, fontWeight: 800 }}>{Math.round(p.v)} min</div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", fontSize: 11.5, color: "#6B6558", marginTop: 4 }}>
+            {partes.map((p, i) => {
+              if (p.v == null) return null;
+              const largura = `${Math.max(14, (p.v / soma) * 100)}%`;
+              let txt, cor = "#6B6558";
+              if (p.limite != null) {
+                const passou = p.v > p.limite;
+                txt = `limite ${p.limite}${passou ? ` · passou ${Math.round(p.v - p.limite)}` : ""}${p.acima != null ? ` · ${Math.round(p.acima * 100)}% acima` : ""}`;
+                if (passou) cor = "#A32D2D";
+              } else if (p.suspeito) {
+                txt = "concluído na volta? conclua na porta do cliente";
+                cor = "#A32D2D";
+              } else {
+                txt = m.total != null ? `entregue ≈ ${Math.round(m.total)} min depois do pedido` : "";
+              }
+              return <span key={i} style={{ width: largura, color: cor, paddingRight: 6, boxSizing: "border-box" }}>{txt}</span>;
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 function analisarCanais(linhas, tipos) {
@@ -640,18 +709,6 @@ function ListaPedidos({ pedidos, salao }) {
 function SalaoDelivery({ c }) {
   const [aberto, setAberto] = useState(null);
   const s = c.total.salao;
-  const linhaDelivery = (g) => {
-    const m = c.total[g.chave];
-    return (
-      <tr key={g.chave}>
-        <td style={{ ...td, fontWeight: 700 }}>{g.label}<div style={{ fontSize: 11, color: "#8A8778", fontWeight: 400 }}>{g.nota}</div></td>
-        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corPct(m.pct, 0.9, 0.7) }}>{m.comPronto} de {m.fluxo} · {fmtPct(m.pct)}</td>
-        <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, LIMITES.preparo) }}>{fmtMin(m.preparo)}</td>
-        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
-        <td style={{ ...td, textAlign: "right", fontWeight: 700, color: corMin(m.despacho, LIMITES.despacho) }}>{fmtMin(m.despacho)}</td>
-      </tr>
-    );
-  };
   return (
     <>
       <div style={{ ...cardStyle, marginBottom: 12 }}>
@@ -672,21 +729,20 @@ function SalaoDelivery({ c }) {
       </div>
 
       <div style={{ ...cardStyle, marginBottom: 12 }}>
-        <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 6 }}>Delivery</div>
-        <table style={tabela}>
-          <thead>
-            <tr>
-              <th style={th}></th>
-              <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
-              <th style={{ ...th, textAlign: "right" }}>Tempo na cozinha</th>
-              <th style={{ ...th, textAlign: "right" }}>Acima de {LIMITES.preparo} min</th>
-              <th style={{ ...th, textAlign: "right" }}>Esperando o motoboy</th>
-            </tr>
-          </thead>
-          <tbody>{GRUPOS_CANAL.filter((g) => g.chave !== "salao").map(linhaDelivery)}</tbody>
-        </table>
-        <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
-          Esperando o motoboy: do "pronto" até sair. Vermelho acima de {LIMITES.despacho} min{LIMITES.daMeta ? ` (meta "Tempo até sair" menos ${LIMITES.preparo} min de cozinha)` : ""}. Salão e retirada não entram aqui. As regras vêm de Placar → Metas.
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          <span style={{ fontSize: 15, fontWeight: 800 }}>O caminho do delivery</span>
+          <span style={{ fontSize: 12, color: "#8A8778" }}>metade dos pedidos ficou dentro destes tempos</span>
+        </div>
+        <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11.5, color: "#6B6558", marginBottom: 12 }}>
+          <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: "#2F8F5B", verticalAlign: -1, marginRight: 4 }} />dentro do limite</span>
+          <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: "#C4432B", verticalAlign: -1, marginRight: 4 }} />passou do limite</span>
+          <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: "#BFD6EE", verticalAlign: -1, marginRight: 4 }} />na rua</span>
+        </div>
+        {GRUPOS_CANAL.filter((g) => g.chave !== "salao").map((g) => <CaminhoDelivery key={g.chave} g={g} m={c.total[g.chave]} />)}
+        <div style={{ fontSize: 12, color: "#6B6558", lineHeight: 1.55 }}>
+          Cozinha: do aceite ao "pronto". Esperando motoboy: do "pronto" até sair. Na rua: da saída até o pedido ser concluído.
+          Limites{LIMITES.daMeta ? " de Placar → Metas" : " padrão"}: cozinha {LIMITES.preparo} min; motoboy {LIMITES.despacho} min
+          {LIMITES.daMeta ? ` ("Tempo até sair" menos a cozinha)` : ""}. Salão e retirada não entram aqui.
         </div>
       </div>
 
