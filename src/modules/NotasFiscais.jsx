@@ -344,13 +344,62 @@ const STATUS_LABEL = {
   aguardando_confirmacao: "Aguardando conferência",
   confirmado: "Confirmada",
   erro: "Erro na leitura",
+  email_pdf: "Só PDF (e-mail)",
+  ignorado: "Ignorada",
 };
 const STATUS_ESTILO = {
   processando: { background: "#FAC77555", color: "#854F0B" },
   aguardando_confirmacao: { background: "#F0999522", color: "#A32D2D" },
   confirmado: { background: "#2F8F5B22", color: "#0F6E56" },
   erro: { background: "#F0999522", color: "#A32D2D" },
+  email_pdf: { background: "#E7EEF9", color: "#1F4E8C" },
+  ignorado: { background: "#F0EBDD", color: "#8A8778" },
 };
+// "2026-12-26" → "26/12". Sem passar por new Date(): data pura vira meia-
+// noite UTC, que no Brasil ainda é o dia anterior.
+function diaMes(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}` : "";
+}
+// Etiquetas da nota que chegou por e-mail (migração 258).
+const tagEmail = { fontSize: 10, fontWeight: 700, borderRadius: 6, padding: "2px 6px", whiteSpace: "nowrap" };
+function EtiquetasEmail({ d }) {
+  if (d.origem !== "email") return null;
+  const parcelas = Array.isArray(d.parcelas) ? d.parcelas : [];
+  return (
+    <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 3 }}>
+      <span style={{ ...tagEmail, background: "#E7EEF9", color: "#1F4E8C" }}>e-mail</span>
+      {d.chave_acesso
+        ? <span style={{ ...tagEmail, background: "#EEF6E4", color: "#27500A" }}>XML{d.numero_nota ? ` · NF ${d.numero_nota}` : ""}</span>
+        : <span style={{ ...tagEmail, background: "#F0EBDD", color: "#55534A" }}>só PDF, sem XML</span>}
+      {parcelas.length > 0 && (
+        <span style={{ ...tagEmail, background: "#FBF3D9", color: "#7A6A1E" }}>
+          boleto {parcelas.map((p) => diaMes(p.vencimento)).join(" e ")}
+        </span>
+      )}
+      {d.possivel_duplicada_de && (
+        <span style={{ ...tagEmail, background: "#FBE3DE", color: "#8E2420" }}>talvez já lançada pela foto</span>
+      )}
+    </div>
+  );
+}
+// Os arquivos que vieram no e-mail: DANFE, boleto, XML.
+const NOME_ANEXO = { danfe: "DANFE", boleto: "boleto", xml: "XML", pdf: "PDF" };
+function LinksAnexos({ anexos, estilo }) {
+  const lista = Array.isArray(anexos) ? anexos : [];
+  if (lista.length === 0) return null;
+  return (
+    <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap", ...estilo }}>
+      {lista.map((a, i) => (
+        <button key={i} onClick={() => abrirPreview(a.path)} title={a.nome}
+          style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit",
+                   fontSize: 11, fontWeight: 600, color: "#8A6A0F", textDecoration: "underline" }}>
+          ver {NOME_ANEXO[a.tipo] || "arquivo"}
+        </button>
+      ))}
+    </span>
+  );
+}
 // Quem é administrador. A tela usa isso só pra decidir o que mostrar —
 // quem barra de verdade é a função reverter_conferencia_nota() no banco,
 // que recusa qualquer chamada de não-admin. Esconder botão não é controle
@@ -391,6 +440,10 @@ export default function NotasFiscais() {
   const [erro, setErro] = useState("");
   const [documentoAtual, setDocumentoAtual] = useState(null);
   const [busca, setBusca] = useState("");
+  // Diário do e-mail do financeiro (migração 258). null = migração não rodou.
+  const [emails, setEmails] = useState(null);
+  const [verEmails, setVerEmails] = useState(false);
+  const [mexendoEmail, setMexendoEmail] = useState(null);   // id da nota "só PDF" sendo lida/ignorada
   const [revertendo, setRevertendo] = useState(null); // id da nota sendo revertida
   const [notaConfirmada, setNotaConfirmada] = useState(null); // nota já com entrada, aberta pra ver/editar
   const isAdmin = useIsAdmin();
@@ -474,10 +527,16 @@ export default function NotasFiscais() {
     // ainda está sendo lido, ou deu erro). Confirmou, vai pra aba
     // "Histórico de pedidos" do Supply Chain.
     const { data, error } = await supabase.from("documentos_compra").select("*")
-      .neq("status", "confirmado")
+      .not("status", "in", "(confirmado,ignorado)")
       .order("criado_em", { ascending: false }).limit(60);
     if (error) setErro(error.message);
     setDocumentos(data || []);
+    {
+      const { data: dEm, error: eEm } = await supabase.from("emails_notas")
+        .select("email_id, recebido_em, de, assunto, anexos, resultado")
+        .order("recebido_em", { ascending: false }).limit(25);
+      setEmails(eEm ? null : (dEm || []));
+    }
     setCarregando(false);
     jaCarregou.current = true;
   }, []);
@@ -688,6 +747,33 @@ export default function NotasFiscais() {
       if (inputRef.current) inputRef.current.value = "";
     }
   };
+  // Nota que chegou só em PDF pelo e-mail: ler com IA (a mesma leitura da
+  // foto) ou ignorar (propaganda, boleto avulso, catálogo).
+  const lerPdfDoEmail = async (d) => {
+    setMexendoEmail(d.id); setErro("");
+    try {
+      const { error: eUp } = await supabase.from("documentos_compra")
+        .update({ status: "processando", erro_mensagem: null }).eq("id", d.id);
+      if (eUp) throw eUp;
+      carregar();
+      const { data: resultado, error: erroFuncao } = await supabase.functions.invoke("processar-documento-compra", {
+        body: { documento_id: d.id },
+      });
+      if (erroFuncao) throw new Error(await extrairErroFuncao(erroFuncao));
+      if (resultado?.error) throw new Error(resultado.error);
+      await acompanharLeitura(d.id);
+    } catch (e) {
+      setErro(e.message || String(e));
+    } finally {
+      setMexendoEmail(null);
+    }
+  };
+  const ignorarDoEmail = async (d) => {
+    setMexendoEmail(d.id);
+    const { error } = await supabase.from("documentos_compra").update({ status: "ignorado" }).eq("id", d.id);
+    setMexendoEmail(null);
+    if (error) setErro(error.message); else carregar();
+  };
   if (tela === "regras") {
     return <RegrasProduto onVoltar={() => setTela("lista")} />;
   }
@@ -746,6 +832,54 @@ export default function NotasFiscais() {
         </button>
       </div>
       {erro && <div style={avisoStyle}><AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} /><div style={{ fontSize: 13 }}>{erro}</div></div>}
+      {emails !== null && (() => {
+        const ultima = emails[0];
+        const hoje = new Date().toDateString();
+        const deHoje = emails.filter((e) => new Date(e.recebido_em).toDateString() === hoje);
+        // O script roda de 15 em 15 min, mas só chama o painel quando chega
+        // e-mail com anexo. Silêncio de um dia inteiro é normal; de 3, não.
+        const parado = !ultima || (Date.now() - new Date(ultima.recebido_em).getTime()) > 3 * 86400000;
+        return (
+          <div style={{ ...cardStyle, marginBottom: 14, padding: "11px 14px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ flex: 1, minWidth: 200 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 13, fontWeight: 800, color: "#22231F" }}>E-mail do financeiro</span>
+                  <span style={{ ...pill, fontSize: 10.5, background: parado ? "#FBF3D9" : "#EEF6E4", color: parado ? "#7A6A1E" : "#27500A" }}>
+                    {ultima ? (parado ? "sem notícias há dias" : "● ligado") : "esperando o primeiro e-mail"}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: "#8A8778", marginTop: 2 }}>
+                  financeiromrkong@gmail.com
+                  {ultima ? ` · último anexo recebido ${fmtDataHora(ultima.recebido_em)}` : " · instale o script do Gmail para começar"}
+                  {deHoje.length > 0 ? ` · ${deHoje.length} hoje` : ""}
+                </div>
+              </div>
+              {emails.length > 0 && (
+                <button onClick={() => setVerEmails((v) => !v)} style={{ ...linkBtn, fontSize: 12 }}>
+                  {verEmails ? "esconder" : "ver o que chegou"}
+                </button>
+              )}
+            </div>
+            {verEmails && (
+              <div style={{ marginTop: 8, borderTop: "1px solid #F0EBDD" }}>
+                {emails.map((e) => (
+                  <div key={e.email_id} style={{ padding: "7px 0", borderBottom: "1px solid #F5F1E6", fontSize: 11.5 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontWeight: 700, color: "#22231F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {String(e.de || "").replace(/<.*>/, "").replace(/"/g, "").trim() || "remetente?"}
+                        <span style={{ fontWeight: 400, color: "#8A8778" }}> · {e.assunto}</span>
+                      </span>
+                      <span style={{ color: "#8A8778", whiteSpace: "nowrap" }}>{fmtDataHora(e.recebido_em)}</span>
+                    </div>
+                    <div style={{ color: /^erro/.test(e.resultado) ? "#A32D2D" : "#55534A", marginTop: 1 }}>{e.resultado}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {notaConfirmada && (
         <NotaJaConferida
           documento={notaConfirmada}
@@ -1131,10 +1265,21 @@ export default function NotasFiscais() {
                   <div style={{ fontSize: 10.5, color: "#8A8778", marginTop: 1 }}>
                     {d.confirmado_em
                       ? `entrada em ${fmtDataHora(d.confirmado_em)}`
-                      : `enviada em ${fmtDataHora(d.criado_em)}`}
+                      : `${d.origem === "email" ? "chegou por e-mail" : "enviada"} em ${fmtDataHora(d.criado_em)}`}
                   </div>
+                  <EtiquetasEmail d={d} />
                 </div>
               </button>
+              {d.status === "email_pdf" && (
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <button onClick={() => ignorarDoEmail(d)} disabled={mexendoEmail === d.id}
+                    style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>Ignorar</button>
+                  <button onClick={() => lerPdfDoEmail(d)} disabled={mexendoEmail === d.id}
+                    style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12, background: "#22231F", color: "#F3EFE3", border: "none" }}>
+                    {mexendoEmail === d.id ? "lendo…" : "Ler com IA"}
+                  </button>
+                </div>
+              )}
               {d.arquivo_path && (
                 <button onClick={() => abrirPreview(d.arquivo_path)} style={ghostIconBtn}
                   aria-label="Abrir a nota em outra aba" title="Abrir a nota em outra aba">
@@ -1751,7 +1896,17 @@ function Conferencia({ documento, onVoltar }) {
     setItens(listaFinal);
     setCarregando(false);
     if (documento.fornecedor_id) carregarHistoricoFornecedor(documento.fornecedor_id);
-    sugerirVencimento();
+    // Nota do e-mail com XML: forma e vencimento estão escritos na nota.
+    // Aí não se adivinha pelo último boleto do fornecedor.
+    if (["boleto", "pix", "credito", "debito"].includes(documento.forma_pagamento_sugerida)) {
+      setFormaPagamento(documento.forma_pagamento_sugerida);
+    }
+    if (documento.parcelas?.[0]?.vencimento) {
+      setVencimentoBoleto(documento.parcelas[0].vencimento);
+      setPrazoAprendido(null);
+    } else {
+      sugerirVencimento();
+    }
   }, [documento.id]);
 
   // Pré-enche o vencimento olhando o último boleto DESTE fornecedor:
@@ -2177,7 +2332,11 @@ function Conferencia({ documento, onVoltar }) {
               <button onClick={() => { setNomeFornecedorInput(fornecedorAtual.nome); setEditandoFornecedor(true); }} style={ghostIconBtn} aria-label="Editar fornecedor"><Pencil size={13} /></button>
             </div>
           )}
-          <div style={{ fontSize: 12, color: "#8A8778" }}>{fmtData(documento.data_documento || documento.criado_em)} · {itens.length} itens lidos pela IA</div>
+          <div style={{ fontSize: 12, color: "#8A8778" }}>
+            {fmtData(documento.data_documento || documento.criado_em)} · {itens.length} itens
+            {documento.chave_acesso ? " tirados do XML da nota" : " lidos pela IA"}
+            <LinksAnexos anexos={documento.anexos} estilo={{ marginLeft: 8 }} />
+          </div>
         </div>
         {documento.arquivo_path ? (
           <button onClick={abrirOriginal} disabled={abrindoOriginal}
@@ -2777,7 +2936,15 @@ function Conferencia({ documento, onVoltar }) {
           style={{ width: "100%", boxSizing: "border-box", padding: "7px 8px", borderRadius: 6, border: "1px solid #E8E2D2", fontSize: 13, background: "#FFFFFF" }}>
           {formasPagamento.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}
         </select>
-        {formaPagamento === "boleto" && (
+        {formaPagamento === "boleto" && Array.isArray(documento.parcelas) && documento.parcelas.length > 1 ? (
+          <div style={{ marginTop: 6, fontSize: 12, color: "#22231F", lineHeight: 1.6 }}>
+            <div style={{ fontSize: 10, color: "#8A6A0F" }}>Parcelas do boleto (vieram no XML)</div>
+            {documento.parcelas.map((p, i) => (
+              <div key={i}>{i + 1}ª · vence {diaMes(p.vencimento)}/{String(p.vencimento).slice(0, 4)} · {brl(Number(p.valor))}</div>
+            ))}
+            <div style={{ fontSize: 10, color: "#8A8778" }}>Cada parcela vira uma conta a pagar, com o vencimento dela.</div>
+          </div>
+        ) : formaPagamento === "boleto" && (
           <div style={{ marginTop: 6 }}>
             <label style={{ fontSize: 10, color: "#8A6A0F", display: "block", marginBottom: 3 }}>
               Vencimento do boleto
