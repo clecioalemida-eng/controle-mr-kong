@@ -723,18 +723,17 @@ const ABAS = [
   // quem via o Dashboard vê as três, e não existe chave nova.
   { chave: "custos",   label: "Previsão e custos", chavePermissao: "dashboard" },
   { chave: "produtos", label: "Produtos",          chavePermissao: "dashboard" },
-  // Operação junta o painel do dia (chave "dashboard") e o antigo módulo
-  // Desempenho (chave "desempenho"): aparece para quem tem qualquer uma.
-  { chave: "operacao", label: "Operação",          chavePermissao: ["dashboard", "desempenho"] },
+  // Operação: o painel do dia (faturamento, canais, linhas). O tempo de
+  // cozinha saiu daqui em 21/12/2026 e foi para Placar → Cozinha.
+  { chave: "operacao", label: "Operação",          chavePermissao: "dashboard" },
 ];
 
 // Sub-abas da Operação. As chaves de permissão são as mesmas de
 // lib/permissoes.js e cargo_permissoes: nada novo no banco.
+// Tempo de cozinha, Produtos e setores e Antes da troca foram para
+// Placar → Cozinha (21/12/2026).
 const SUBABAS_OPERACAO = [
   { chave: "painel",   label: "Painel do dia",      chavePermissao: "dashboard" },
-  { chave: "tempo",    label: "Tempo de cozinha",   chavePermissao: "desempenho", abaDesempenho: "analise" },
-  { chave: "setores",  label: "Produtos e setores", chavePermissao: "desempenho", abaDesempenho: "produtos" },
-  { chave: "antes",    label: "Antes da troca",     chavePermissao: "desempenho", abaDesempenho: "antes" },
 ];
 
 export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, subInicial, onAba }) {
@@ -831,7 +830,7 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
   const subtitulo = abaAtual === "dia" ? formatDiaLabel(dia)
     : abaAtual === "mes" ? "Três meses, linhas, produtos e previsão"
     : abaAtual === "produtos" ? "Linhas de produto, ranking e o que está sem linha"
-    : abaAtual === "operacao" ? "Painel do dia, tempo de cozinha e setores"
+    : abaAtual === "operacao" ? "Painel do dia: faturamento, canais e linhas"
     : "Faturamento previsto, custos e margem";
 
   return (

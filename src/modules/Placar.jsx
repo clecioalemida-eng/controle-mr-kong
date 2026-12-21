@@ -22,6 +22,7 @@ import { ChevronLeft, ChevronRight, Loader2, AlertTriangle, X, Download } from "
 import { supabase } from "../lib/supabaseClient";
 import { podeVer } from "../lib/permissoes";
 import PainelGerente from "./PainelGerente";
+import Desempenho from "./Desempenho";
 
 // ---------------------------------------------------------------------------
 // Datas (a noite: 17h às 04h, corte às 05h)
@@ -369,21 +370,21 @@ const DETALHES = {
     titulo: "Tempo de lanche", descricao: "Pedidos que passaram pela cozinha, do mais demorado para o mais rápido (aceito → pronto no KDS).",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
-    tela: ["desempenho", "Comercial → Tempo de cozinha"] },
+    tela: ["desempenho", "Placar → Cozinha"] },
   sem_pronto: {
     titulo: 'Pedidos sem "pronto"', descricao: "Pedidos que nunca foram marcados como prontos no KDS. Sem essa marca, o tempo de lanche não se mede.",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`], ["Itens", (l) => l.itens || ""]],
-    tela: ["desempenho", "Comercial → Tempo de cozinha"] },
+    tela: ["desempenho", "Placar → Cozinha"] },
   tempo_saida: {
     titulo: "Tempo até sair para entrega", descricao: "Entregas, da mais demorada para a mais rápida, entre o aceite e a saída do motoboy.",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
-    tela: ["comercial/operacao", "Comercial → Operação"] },
+    tela: ["desempenho", "Placar → Cozinha"] },
   tempo_entrega: {
     titulo: "Tempo total da entrega", descricao: "Entregas, da mais demorada para a mais rápida, do pedido feito até o pedido fechado.",
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Tempo", (l) => `${l.minutos} min`, (l, m) => (l.minutos > m ? "ruim" : null)]],
-    tela: ["comercial/operacao", "Comercial → Operação"] },
+    tela: ["desempenho", "Placar → Cozinha"] },
   cmv: {
     titulo: "CMV", descricao: "Os pratos que mais pesam no custo do período: quanto venderam, quanto custaram pela ficha e o CMV de cada um.",
     colunas: [["Prato", (l) => l.prato], ["Vendidos", (l) => num(l.vendidos, 0), null, true], ["Venda", (l) => brl(l.venda), null, true],
@@ -479,7 +480,7 @@ function detalheEstacao(setor, titulo) {
     colunas: [["Noite", (l) => `${noiteCurta(l.noite)} · ${l.hora}`], ["Pedido", (l) => `#${l.pedido} · ${nomeCanal(l.canal)}`],
       ["Itens", (l) => l.itens || ""], ["Junto com", (l) => l.junto || "—"],
       ["Tempo", (l) => (l.minutos == null ? 'sem "pronto"' : `${l.minutos} min`), (l, m) => (l.minutos == null || l.minutos > m ? "ruim" : "bom"), true]],
-    tela: ["desempenho", "Comercial → Tempo de cozinha"],
+    tela: ["desempenho", "Placar → Cozinha"],
   };
 }
 DETALHES.est_chapa = detalheEstacao("chapa", "Chapa");
@@ -527,15 +528,33 @@ const META_INFO_CLIENTES = [
 // ---------------------------------------------------------------------------
 // Tela
 // ---------------------------------------------------------------------------
-const ABAS = [["placar", "Placar"], ["premio", "Prêmio da gerente"], ["metas", "Metas"], ["como", "Como funciona"]];
+const ABAS = [["placar", "Placar"], ["cozinha", "Cozinha"], ["premio", "Prêmio da gerente"], ["metas", "Metas"], ["como", "Como funciona"]];
+
+// Aba Cozinha (21/12/2026): o tempo de cozinha saiu do Comercial → Operação
+// e veio pra cá, porque é KPI da equipe, não venda. É o mesmo Desempenho,
+// embutido, com as três partes dele como sub-abas. Quem vê é quem tem a
+// permissão "desempenho" no cargo (ou administrador).
+const SUBABAS_COZINHA = [
+  { chave: "analise",  label: "Tempo de cozinha" },
+  { chave: "produtos", label: "Produtos e setores" },
+  { chave: "antes",    label: "Antes da troca" },
+];
 const ABAS_DO_PREMIO = ["mes", "historico", "regras"];
 
 export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subInicial, onAba, onAbrirTela }) {
   // Link antigo do Painel da gerente (#gerente/historico) abre o Prêmio.
   const abaDoLink = ABAS_DO_PREMIO.includes(abaInicial) ? "premio" : abaInicial;
-  const [aba, setAbaInterna] = useState(ABAS.some(([k]) => k === abaDoLink) ? abaDoLink : "placar");
+  const veCozinha = !!perfil?.is_admin || podeVer(permissoes, "desempenho");
+  const abasVisiveis = ABAS.filter(([k]) => k !== "cozinha" || veCozinha);
+  const [aba, setAbaInterna] = useState(abasVisiveis.some(([k]) => k === abaDoLink) ? abaDoLink : "placar");
   const subDoPremio = ABAS_DO_PREMIO.includes(abaInicial) ? abaInicial : subInicial;
-  const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a === "placar" ? null : a); };
+  const [subCozinha, setSubCozinhaInterna] = useState(
+    SUBABAS_COZINHA.some((s) => s.chave === subInicial) ? subInicial : "analise");
+  const setAba = (a) => {
+    setAbaInterna(a);
+    if (onAba) onAba(a === "placar" ? null : a, a === "cozinha" ? subCozinha : null);
+  };
+  const setSubCozinha = (s) => { setSubCozinhaInterna(s); if (onAba) onAba("cozinha", s); };
 
   if (aba === "premio") {
     return (
@@ -560,7 +579,7 @@ export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subIn
         </div>
 
         <div style={{ display: "flex", gap: 7, marginBottom: 16, flexWrap: "wrap" }}>
-          {ABAS.map(([k, l]) => (
+          {abasVisiveis.map(([k, l]) => (
             <button key={k} onClick={() => setAba(k)} style={pilula(aba === k)}>
               {l}{k === "premio" ? " 🔒" : ""}
             </button>
@@ -568,6 +587,27 @@ export default function Placar({ perfil, permissoes, onVoltar, abaInicial, subIn
         </div>
 
         {aba === "placar" && <AbaPlacar perfil={perfil} permissoes={permissoes} onAbrirTela={onAbrirTela} />}
+        {aba === "cozinha" && veCozinha && (
+          <>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 16, padding: 4,
+                          background: "#EFE9DA", borderRadius: 12, width: "fit-content", maxWidth: "100%" }}>
+              {SUBABAS_COZINHA.map((s) => {
+                const ativo = subCozinha === s.chave;
+                return (
+                  <button key={s.chave} onClick={() => setSubCozinha(s.chave)}
+                    style={{ border: "none", borderRadius: 9, padding: "7px 13px", fontSize: 12.5, fontWeight: 700,
+                             cursor: "pointer", fontFamily: "inherit",
+                             background: ativo ? "#FFFFFF" : "transparent", color: ativo ? "#22231F" : "#55534A",
+                             boxShadow: ativo ? "0 1px 2px rgba(0,0,0,.08)" : "none" }}>
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+            <Desempenho embutido perfil={perfil} permissoes={permissoes}
+              abaExterna={subCozinha} onIrPara={(a) => setSubCozinha(a)} />
+          </>
+        )}
         {aba === "metas" && <AbaMetas perfil={perfil} />}
         {aba === "como" && <ComoFunciona />}
       </div>
