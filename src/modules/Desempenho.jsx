@@ -475,7 +475,11 @@ function analisarCanais(linhas, tipos) {
   const dias = [...new Set(validos.map((r) => r.dia))].sort().reverse();
   const porNoite = dias.map((dia) => {
     const doDia = validos.filter((r) => r.dia === dia);
-    return { dia, grupos: Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, medirGrupo(doDia.filter((r) => r.grupo === g.chave))])) };
+    return {
+      dia,
+      grupos: Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, medirGrupo(doDia.filter((r) => r.grupo === g.chave))])),
+      pedidos: Object.fromEntries(GRUPOS_CANAL.map((g) => [g.chave, doDia.filter((r) => r.grupo === g.chave)])),
+    };
   });
   const entrega = validos.filter((r) => r.grupo !== "salao");
   return { total, porNoite, despachoDelivery: medirGrupo(entrega).despacho };
@@ -522,7 +526,101 @@ function Indicador({ label, valor, cor, nota }) {
   );
 }
 
+// Lista de pedidos de uma noite/canal, uma barra por pedido:
+//   laranja/vermelho = tempo na cozinha (vermelho passou de 12 min, verde dentro)
+//   azul             = esperando o motoboy (só delivery)
+//   tracejado        = o limite de 12 min
+const fmtHoraCurta = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+function horaCurta(iso) { return iso ? fmtHoraCurta.format(new Date(iso)) : "—"; }
+
+function ListaPedidos({ pedidos, salao }) {
+  const [aberto, setAberto] = useState(null);
+  const linhas = (pedidos || []).map((r) => {
+    const coz = minutos(r.aceito_em, r.pronto_em);
+    const esp = salao ? null : minutos(r.pronto_em, r.saiu_em);
+    const nomes = [...new Set((r.itens || []).map((i) => i.nome).filter(Boolean))];
+    return {
+      r, nomes,
+      coz: coz !== null && coz > 0 && coz <= 120 ? coz : null,
+      esp: esp !== null && esp >= 0 && esp <= 120 ? esp : null,
+    };
+  }).filter((l) => l.r.aceito_em || l.r.pronto_em);
+  linhas.sort((a, b) => {
+    if ((a.coz === null) !== (b.coz === null)) return a.coz === null ? 1 : -1;
+    return ((b.coz || 0) + (b.esp || 0)) - ((a.coz || 0) + (a.esp || 0));
+  });
+  const escala = Math.max(30, ...linhas.map((l) => (l.coz || 0) + (l.esp || 0)));
+  const pctDe = (m) => `${Math.max(0, (m / escala) * 100)}%`;
+  const quadrado = (cor) => ({ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: cor, verticalAlign: -1, marginRight: 4 });
+
+  if (linhas.length === 0) {
+    return <div style={{ fontSize: 12.5, color: "#8A8778", padding: "8px 10px" }}>Nenhum pedido passou pelo KDS nesta noite.</div>;
+  }
+  return (
+    <div style={{ background: "#FFFDF8", border: "1px solid #EFE9DA", borderRadius: 10, padding: "10px 12px", margin: "0 4px" }}>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11.5, color: "#6B6558", marginBottom: 8 }}>
+        <span><span style={quadrado("#2F8F5B")} />cozinha no tempo</span>
+        <span><span style={quadrado("#C4432B")} />cozinha passou de {VERMELHO_PREPARO} min</span>
+        {!salao && <span><span style={quadrado("#8DB8E6")} />esperando o motoboy</span>}
+        <span style={{ color: "#C4432B" }}>┆ {VERMELHO_PREPARO} min</span>
+      </div>
+      {linhas.map((l) => {
+        const abertoAqui = aberto === l.r.pedido_id;
+        const corCoz = l.coz !== null && l.coz > VERMELHO_PREPARO ? "#C4432B" : "#2F8F5B";
+        return (
+          <div key={l.r.pedido_id} style={{ borderTop: "1px solid #F4EEE3" }}>
+            <div onClick={() => setAberto(abertoAqui ? null : l.r.pedido_id)}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setAberto(abertoAqui ? null : l.r.pedido_id); } }}
+              role="button" tabIndex={0} aria-expanded={abertoAqui}
+              style={{ display: "grid", gridTemplateColumns: "64px minmax(0, 160px) minmax(0, 1fr)", gap: 10,
+                       alignItems: "center", padding: "6px 0", cursor: "pointer" }}>
+              <div style={{ fontWeight: 700, fontSize: 12.5 }}>#{l.r.referencia || String(l.r.pedido_id).slice(-5)}</div>
+              <div style={{ fontSize: 12, color: "#6B6558", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {l.nomes[0] || "—"}{l.nomes.length > 1 ? ` +${l.nomes.length - 1}` : ""}
+              </div>
+              {l.coz === null ? (
+                <div style={{ height: 20, border: "1px dashed #CFC8B6", borderRadius: 4, fontSize: 11, color: "#8A8778",
+                              lineHeight: "18px", paddingLeft: 8 }}>sem "pronto"</div>
+              ) : (
+                <div style={{ position: "relative", height: 20 }}>
+                  <div style={{ display: "flex", height: 20 }}>
+                    <div style={{ width: pctDe(l.coz), minWidth: 18, background: corCoz, color: "#FFFFFF", fontSize: 11,
+                                  fontWeight: 700, lineHeight: "20px", paddingLeft: 5, boxSizing: "border-box",
+                                  borderRadius: l.esp ? "4px 0 0 4px" : 4, whiteSpace: "nowrap", overflow: "hidden" }}>
+                      {Math.round(l.coz)}
+                    </div>
+                    {l.esp !== null && l.esp > 0 && (
+                      <div style={{ width: pctDe(l.esp), minWidth: 18, background: "#8DB8E6", color: "#0C447C", fontSize: 11,
+                                    fontWeight: 700, lineHeight: "20px", paddingLeft: 5, boxSizing: "border-box",
+                                    borderRadius: "0 4px 4px 0", whiteSpace: "nowrap", overflow: "hidden" }}>
+                        {Math.round(l.esp)}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ position: "absolute", left: pctDe(VERMELHO_PREPARO), top: -3, bottom: -3,
+                                borderLeft: "1.5px dashed #C4432B" }} />
+                </div>
+              )}
+            </div>
+            {abertoAqui && (
+              <div style={{ padding: "4px 0 10px 74px", fontSize: 12.5, color: "#3D3B34", lineHeight: 1.6 }}>
+                <div>{l.nomes.join(", ") || "Sem itens registrados"}</div>
+                <div style={{ color: "#6B6558", marginTop: 2 }}>
+                  aceito {horaCurta(l.r.aceito_em)} · pronto {horaCurta(l.r.pronto_em)}
+                  {!salao && ` · saiu ${horaCurta(l.r.saiu_em)}`}
+                  {` · fechado ${horaCurta(l.r.fechado_em)}`}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function SalaoDelivery({ c }) {
+  const [aberto, setAberto] = useState(null);
   const s = c.total.salao;
   const linhaDelivery = (g) => {
     const m = c.total[g.chave];
@@ -545,7 +643,7 @@ function SalaoDelivery({ c }) {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
           <Indicador label={'"Pronto" marcado'} valor={`${s.comPronto} de ${s.fluxo} · ${fmtPct(s.pct)}`} cor={corPct(s.pct, 0.9, 0.7)} nota="meta: 90%" />
-          <Indicador label="Aceito → pronto" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, VERMELHO_PREPARO)} nota="mediana" />
+          <Indicador label="Tempo na cozinha" valor={fmtMin(s.preparo)} cor={corMin(s.preparo, VERMELHO_PREPARO)} nota="mediana" />
           <Indicador label={`Acima de ${VERMELHO_PREPARO} min`} valor={fmtPct(s.acima)} cor={corAcima(s.acima)} nota="vermelho do SLA" />
         </div>
         {s.semKds > 0 && (
@@ -562,47 +660,65 @@ function SalaoDelivery({ c }) {
             <tr>
               <th style={th}></th>
               <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
-              <th style={{ ...th, textAlign: "right" }}>Aceito → pronto</th>
+              <th style={{ ...th, textAlign: "right" }}>Tempo na cozinha</th>
               <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
-              <th style={{ ...th, textAlign: "right" }}>Pronto → saiu</th>
+              <th style={{ ...th, textAlign: "right" }}>Esperando o motoboy</th>
             </tr>
           </thead>
           <tbody>{GRUPOS_CANAL.filter((g) => g.chave !== "salao").map(linhaDelivery)}</tbody>
         </table>
         <div style={{ fontSize: 12, color: "#6B6558", marginTop: 8 }}>
-          Pronto → saiu: vermelho acima de {VERMELHO_DESPACHO} min. Só entra pedido de delivery; salão e retirada não contam aqui.
+          Esperando o motoboy: do "pronto" até sair. Vermelho acima de {VERMELHO_DESPACHO} min. Salão e retirada não entram aqui.
         </div>
       </div>
 
       {c.porNoite.length > 1 && (
         <div style={{ ...cardStyle, marginBottom: 12 }}>
-          <div style={rotulo}>Noite a noite · salão e delivery</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <div style={rotulo}>Noite a noite · salão e delivery</div>
+            <div style={{ fontSize: 12, color: "#8A8778" }}>toque numa linha para ver os pedidos</div>
+          </div>
           <table style={tabela}>
             <thead>
               <tr>
                 <th style={th}>Noite</th>
                 <th style={th}></th>
                 <th style={{ ...th, textAlign: "right" }}>"Pronto" marcado</th>
-                <th style={{ ...th, textAlign: "right" }}>Aceito → pronto</th>
+                <th style={{ ...th, textAlign: "right" }}>Tempo na cozinha</th>
                 <th style={{ ...th, textAlign: "right" }}>Acima de {VERMELHO_PREPARO} min</th>
-                <th style={{ ...th, textAlign: "right" }}>Pronto → saiu</th>
+                <th style={{ ...th, textAlign: "right" }}>Esperando o motoboy</th>
+                <th style={th}></th>
               </tr>
             </thead>
             <tbody>
-              {c.porNoite.flatMap((n) => GRUPOS_CANAL.filter((g) => n.grupos[g.chave].pedidos > 0).map((g, i) => {
+              {c.porNoite.flatMap((n) => GRUPOS_CANAL.filter((g) => n.grupos[g.chave].pedidos > 0).flatMap((g, i) => {
                 const m = n.grupos[g.chave];
-                return (
-                  <tr key={`${n.dia}-${g.chave}`}>
+                const chaveLinha = `${n.dia}-${g.chave}`;
+                const aberta = aberto === chaveLinha;
+                const linha = (
+                  <tr key={chaveLinha} onClick={() => setAberto(aberta ? null : chaveLinha)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setAberto(aberta ? null : chaveLinha); } }}
+                    tabIndex={0} role="button" aria-expanded={aberta} title="Ver os pedidos"
+                    style={{ cursor: "pointer", background: aberta ? "#FBF3D9" : undefined }}>
                     <td style={{ ...td, fontWeight: 700 }}>{i === 0 ? `${diaDaSemana(n.dia)} ${dataCurta(n.dia)}` : ""}</td>
                     <td style={td}>{g.label}</td>
                     <td style={{ ...td, textAlign: "right", color: corPct(m.pct, 0.9, 0.7), fontWeight: 700 }}>{m.fluxo ? `${m.comPronto} de ${m.fluxo} · ${fmtPct(m.pct)}` : "—"}</td>
                     <td style={{ ...td, textAlign: "right", color: corMin(m.preparo, VERMELHO_PREPARO) }}>{fmtMin(m.preparo)}</td>
                     <td style={{ ...td, textAlign: "right", color: corAcima(m.acima) }}>{fmtPct(m.acima)}</td>
                     <td style={{ ...td, textAlign: "right", color: g.chave === "salao" ? "#8A8778" : corMin(m.despacho, VERMELHO_DESPACHO) }}>
-                      {g.chave === "salao" ? "não se aplica" : fmtMin(m.despacho)}
+                      {g.chave === "salao" ? "—" : fmtMin(m.despacho)}
                     </td>
+                    <td style={{ ...td, width: 24, color: "#8A8778", fontSize: 16 }}>{aberta ? "▾" : "›"}</td>
                   </tr>
                 );
+                if (!aberta) return [linha];
+                return [linha, (
+                  <tr key={`${chaveLinha}-lista`}>
+                    <td colSpan={7} style={{ padding: "4px 0 14px", borderBottom: "1px solid #F4EEE3" }}>
+                      <ListaPedidos pedidos={n.pedidos[g.chave]} salao={g.chave === "salao"} />
+                    </td>
+                  </tr>
+                )];
               }))}
             </tbody>
           </table>
