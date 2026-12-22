@@ -92,7 +92,13 @@ export default function ContasPagar() {
   const [contas, setContas] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
-  const [mostrarPagas, setMostrarPagas] = useState(true);
+  // Filtros rápidos do topo: situação (todas / a pagar / pagas) e mês.
+  // O mês é o da competência (o mês da despesa, igual ao DRE); sem
+  // competência, vale o mês da nota.
+  const [situacao, setSituacao] = useState("todas");
+  const [mesFiltro, setMesFiltro] = useState("");   // "" = todos, ou "2026-12"
+  // Ordem da lista: nota mais recente primeiro (padrão), mais antiga, ou por vencimento.
+  const [ordem, setOrdem] = useState("recente");
   const [pagandoId, setPagandoId] = useState(null);
   const [valorPagamento, setValorPagamento] = useState("");
   const [dataPagamento, setDataPagamento] = useState(() => new Date().toISOString().slice(0, 10));
@@ -258,7 +264,9 @@ export default function ContasPagar() {
 
   const termos = semAcento(busca).split(/\s+/).filter(Boolean);
   const contasVisiveis = contas.filter((c) => {
-    if (!mostrarPagas && c.status === "pago") return false;
+    if (situacao === "pagas" && c.status !== "pago") return false;
+    if (situacao === "apagar" && c.status === "pago") return false;
+    if (mesFiltro && String(c.competencia || c.data_compra || "").slice(0, 7) !== mesFiltro) return false;
     if (filtroArea && (c.centro_custo || "") !== filtroArea) return false;
     if (termos.length === 0) return true;
     const texto = semAcento([
@@ -266,6 +274,12 @@ export default function ContasPagar() {
       c.plano_conta, planoNome[c.plano_conta], fmtCompetencia(c.competencia),
     ].filter(Boolean).join(" "));
     return termos.every((t) => texto.includes(t));
+  }).sort((a, b) => {
+    const dataNota = (c) => String(c.data_compra || c.competencia || c.data_vencimento || "");
+    const venc = (c) => String(c.data_vencimento || "9999-12-31");
+    if (ordem === "vencimento") return venc(a).localeCompare(venc(b));
+    const cmp = dataNota(a).localeCompare(dataNota(b));
+    return ordem === "antiga" ? cmp : -cmp;
   });
   const semCentroCusto = contas.filter((c) => !c.centro_custo).length;
 
@@ -321,10 +335,39 @@ export default function ContasPagar() {
         </div>
       )}
 
-      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#8A8778", marginBottom: 14 }}>
-        <input type="checkbox" checked={mostrarPagas} onChange={(e) => setMostrarPagas(e.target.checked)} />
-        Mostrar contas já pagas
-      </label>
+{(() => {
+        const nomesMes = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
+        const hoje = new Date();
+        const meses = [0, 1, 2].map((n) => {
+          const d = new Date(hoje.getFullYear(), hoje.getMonth() - n, 1);
+          return { valor: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, rotulo: nomesMes[d.getMonth()] };
+        });
+        const chip = (ativo) => ({
+          padding: "6px 12px", borderRadius: 999, fontSize: 12, cursor: "pointer", fontFamily: "inherit",
+          border: ativo ? "1px solid #22231F" : "1px solid #E8E2D2",
+          background: ativo ? "#22231F" : "#FFFFFF", color: ativo ? "#F3EFE3" : "#22231F",
+        });
+        const outroMes = mesFiltro && !meses.some((m) => m.valor === mesFiltro);
+        return (
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+              {[["todas", "Todas"], ["apagar", "A pagar"], ["pagas", "Pagas"]].map(([v, r]) => (
+                <button key={v} onClick={() => setSituacao(v)} aria-pressed={situacao === v} style={chip(situacao === v)}>{r}</button>
+              ))}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+              <button onClick={() => setMesFiltro("")} aria-pressed={!mesFiltro} style={chip(!mesFiltro)}>Todos os meses</button>
+              {meses.map((m) => (
+                <button key={m.valor} onClick={() => setMesFiltro(m.valor)} aria-pressed={mesFiltro === m.valor}
+                  style={{ ...chip(mesFiltro === m.valor), textTransform: "capitalize" }}>{m.rotulo}</button>
+              ))}
+              <input type="month" value={outroMes ? mesFiltro : ""} onChange={(e) => setMesFiltro(e.target.value)}
+                aria-label="Outro mês" title="Outro mês"
+                style={{ ...chip(outroMes), padding: "4px 10px" }} />
+            </div>
+          </div>
+        );
+      })()}
 
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
         <input value={busca} onChange={(e) => setBusca(e.target.value)}
@@ -335,8 +378,14 @@ export default function ContasPagar() {
           <option value="">Todas as áreas</option>
           {listas.centro_custo.map((c) => <option key={c.valor} value={c.valor}>{c.rotulo}</option>)}
         </select>
+        <select value={ordem} onChange={(e) => setOrdem(e.target.value)} aria-label="Ordem da lista"
+          style={{ border: "1px solid #E8E2D2", borderRadius: 10, padding: "8px", fontSize: 12.5, background: "#FFFFFF" }}>
+          <option value="recente">Nota mais recente primeiro</option>
+          <option value="antiga">Nota mais antiga primeiro</option>
+          <option value="vencimento">Vencimento mais próximo</option>
+        </select>
       </div>
-      {(busca || filtroArea) && !carregando && (
+      {(busca || filtroArea || situacao !== "todas" || mesFiltro) && !carregando && (
         <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 8 }}>
           {contasVisiveis.length} conta{contasVisiveis.length === 1 ? "" : "s"} · falta pagar {brl(round2(contasVisiveis.filter((c) => c.status !== "pago").reduce((s, c) => s + (c.valor_total - (c.valor_pago || 0)), 0)))}
         </div>
