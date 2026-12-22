@@ -284,10 +284,10 @@ export default function CrmCampanhas({ permissoes }) {
   return (
     <div style={{ display: "grid", gap: 14 }}>
       <div style={{ ...avisoStyle, display: "block" }}>
-        <b>Campanha só vai para quem aceitou receber.</b> Hoje: <b>{num(r.aceitam)} de {num(r.total)}</b>.
-        {" "}O agente pergunta no fim de cada conversa boa. Para crescer mais rápido: QR code no balcão e na
-        embalagem (“Quer as promoções da semana? Manda OI”). Mandar para quem não aceitou é o que faz a Meta
-        bloquear o número.
+        <b>Campanha vai para toda a base, menos quem pediu para sair.</b> Toda mensagem leva o botão
+        {" "}“Não quero mais promoções”: quem tocar nele (ou mandar SAIR) não recebe mais. Cada cliente recebe
+        no máximo uma campanha por semana. Acompanhe a qualidade do número no Gerenciador do WhatsApp: muita
+        denúncia de cliente derruba o limite de envio.
       </div>
 
       {erroBaixa && (
@@ -483,7 +483,7 @@ function Editor({ inicial, editar, onVoltar, onSalvo }) {
           {publico ? (
             <>
               <b>{num(elegiveis)}</b> vão receber · {num(publico.no_segmento)} no público,
-              {" "}{num(publico.aceitam)} aceitam mensagens
+              {" "}{num(publico.aceitam)} podem receber (não pediram para sair)
               {Number(publico.recentes) > 0 && `, ${num(publico.recentes)} já receberam campanha nesta semana`}
               <span style={{ marginLeft: "auto", fontWeight: 800 }}>{brl(elegiveis * custoUnit)}</span>
             </>
@@ -628,7 +628,7 @@ function Detalhe({ c, editar, recarregar, onVoltar, onEditar, onExcluido }) {
   const agendar = () => acao("agendar", async () => {
     const n = Number(publico?.elegiveis) || 0;
     const custo = n * (Number(publico?.custo_unit) || 0.33);
-    if (!window.confirm(`Aprovar e agendar para ${num(n)} clientes?\n\nCusto estimado na Meta: ${brl(custo)}.\n\nAs mensagens saem em ${new Date(`${c.dia}T12:00:00`).toLocaleDateString("pt-BR")} entre ${String(c.hora_inicio).slice(0, 5)} e ${String(c.hora_fim).slice(0, 5)}.`)) return;
+    if (!window.confirm(`Aprovar e agendar para ${num(n)} clientes?\n\nCusto estimado na Meta: ${brl(custo)}.\n\nAs mensagens começam a sair em ${new Date(`${c.dia}T12:00:00`).toLocaleDateString("pt-BR")} entre ${String(c.hora_inicio).slice(0, 5)} e ${String(c.hora_fim).slice(0, 5)}. O que passar do limite diário sai nos dias seguintes, no mesmo horário.`)) return;
     const { data, error } = await supabase.rpc("crm_campanha_agendar", { p_campanha: c.id });
     if (error) throw new Error(error.message);
     setOk(`Agendada para ${num(data.publico)} clientes · ${brl(data.custo)}.`);
@@ -732,7 +732,7 @@ function Detalhe({ c, editar, recarregar, onVoltar, onEditar, onExcluido }) {
                 </button>
               )}
               {publico && Number(publico.elegiveis) === 0 && (
-                <div style={{ fontSize: 12, color: "#C4432B" }}>Ninguém desse público aceitou receber mensagens ainda.</div>
+                <div style={{ fontSize: 12, color: "#C4432B" }}>Ninguém para receber agora: todos desse público já receberam campanha nesta semana ou pediram para sair.</div>
               )}
             </Passo>
           </div>

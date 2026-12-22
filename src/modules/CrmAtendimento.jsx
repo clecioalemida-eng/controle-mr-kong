@@ -121,6 +121,11 @@ export default function CrmAtendimento({ permissoes, conversaInicialId }) {
     const { data, error } = await supabase
       .from("wa_conversas")
       .select("id, telefone, nome, status, motivo, resumo_passagem, passada_em, ultima_msg_em, ultima_msg_cliente_em, ultima_previa, nao_lidas, cliente_id, linha_id")
+      // Primeiro quem ESCREVEU por último. Campanha também mexe em
+      // ultima_msg_em: se a ordem fosse só por ela, um disparo grande encheria
+      // as 200 vagas com conversas de promoção e esconderia quem está
+      // esperando resposta. Quem só recebeu campanha fica no fim da lista.
+      .order("ultima_msg_cliente_em", { ascending: false, nullsFirst: false })
       .order("ultima_msg_em", { ascending: false, nullsFirst: false })
       .limit(200);
     setCarregando(false);
