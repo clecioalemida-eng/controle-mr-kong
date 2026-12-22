@@ -86,8 +86,16 @@ o Clécio cola direto no Supabase.
 
 **Regras que valem ouro:**
 
-- Promoção só sai com **modelo aprovado pela Meta** e só para quem tem
-  `aceita_mensagens = true`. Quem está `false` não entra em envio nenhum.
+- Promoção só sai com **modelo aprovado pela Meta**. Desde 22/12/2026
+  (migrações 235 e 236) a campanha vai para **toda a base com celular,
+  menos quem tem `aceita_mensagens = false`**: quem está em branco recebe.
+  Quem está `false` não entra em envio nenhum. Mudança feita pelo Rodrigo
+  (Growth Labs), com acesso dado pelo Clécio para isso. Não volte a regra
+  para "só `true`" sem falar com eles. O parabéns automático tem regra
+  própria e não mudou.
+- O "sair" (botão "Não quero mais promoções" ou a palavra SAIR) só é
+  gravado com **"Agente responde" ligado na linha oficial**. Não desligue o
+  agente dessa linha com campanha no ar.
 - A **janela de 24h**: depois que o cliente escreve, a loja responde de
   graça por 24h. Passou disso, só com modelo pago. A tela de Atendimento
   avisa antes de fechar.
