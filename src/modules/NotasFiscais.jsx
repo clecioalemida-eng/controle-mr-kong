@@ -443,6 +443,9 @@ export default function NotasFiscais() {
   // Diário do e-mail do financeiro (migração 258). null = migração não rodou.
   const [emails, setEmails] = useState(null);
   const [boletos, setBoletos] = useState([]);   // boletos do e-mail (migração 274)
+  // Mensalidades (migração 278): internet, ACIRV… o boleto já é a cobrança.
+  const [mensalPendentes, setMensalPendentes] = useState([]);
+  const [mensalLancadas, setMensalLancadas] = useState([]);
   const [verEmails, setVerEmails] = useState(false);
   const [mexendoEmail, setMexendoEmail] = useState(null);   // id da nota "só PDF" sendo lida/ignorada
   const [revertendo, setRevertendo] = useState(null); // id da nota sendo revertida
@@ -533,7 +536,37 @@ export default function NotasFiscais() {
     if (error) setErro(error.message);
     // Boleto não é nota: fica numa lista própria e vai pra Contas a pagar.
     setDocumentos((data || []).filter((d) => d.status !== "email_boleto"));
-    setBoletos((data || []).filter((d) => d.status === "email_boleto"));
+    {
+      // Remetentes marcados como mensalidade: o boleto vai direto pra Contas a pagar.
+      const { data: dRem } = await supabase.from("email_remetentes").select("email").eq("destino", "mensalidade");
+      const mensais = new Set((dRem || []).map((r) => String(r.email || "").toLowerCase()));
+      const doEmail = (d) => {
+        const m = String(d.email_de || "").match(/<([^>]+)>/);
+        return (m ? m[1] : String(d.email_de || "").replace(/"/g, "")).trim().toLowerCase();
+      };
+      const todos = (data || []).filter((d) => d.status === "email_boleto");
+      const ehMensal = (d) => mensais.has(doEmail(d)) && !d.lancado_como;
+      setMensalPendentes(todos.filter(ehMensal));
+      setBoletos(todos.filter((d) => !ehMensal(d)));
+      const desde = new Date(Date.now() - 45 * 86400000).toISOString();
+      const { data: dL } = await supabase.from("documentos_compra")
+        .select("id, fornecedor, email_de, email_assunto, valor_total, parcelas, criado_em, anexos, arquivo_path")
+        .eq("lancado_como", "mensalidade").eq("status", "confirmado").gte("criado_em", desde)
+        .order("criado_em", { ascending: false }).limit(12);
+      const lanc = dL || [];
+      if (lanc.length) {
+        const ids = lanc.map((d) => d.id);
+        const [{ data: dC }, { data: dJ }] = await Promise.all([
+          supabase.from("contas_pagar").select("documento_compra_id, valor_total, data_vencimento, status").in("documento_compra_id", ids),
+          supabase.from("documentos_compra").select("vinculado_a").in("vinculado_a", ids),
+        ]);
+        lanc.forEach((d) => {
+          d.conta = (dC || []).find((c) => c.documento_compra_id === d.id) || null;
+          d.juntados = (dJ || []).filter((j) => j.vinculado_a === d.id).length;
+        });
+      }
+      setMensalLancadas(lanc);
+    }
     {
       const { data: dEm, error: eEm } = await supabase.from("emails_notas")
         .select("email_id, recebido_em, de, assunto, anexos, resultado")
@@ -1207,6 +1240,9 @@ export default function NotasFiscais() {
         </div>
       )}
 
+      {!carregando && (mensalPendentes.length > 0 || mensalLancadas.length > 0) && (
+        <MensalidadesEmail pendentes={mensalPendentes} lancadas={mensalLancadas} onMudou={() => carregar()} />
+      )}
       {!carregando && boletos.length > 0 && (
         <BoletosEmail boletos={boletos} onMudou={() => carregar()} onExcluir={excluirDocumento}
           onCompraManual={() => setTela("manual")} />
@@ -3558,6 +3594,159 @@ const sectionLabel = { fontSize: 12, fontWeight: 800, letterSpacing: 0.4, textTr
 const pill = { fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 999 };
 const avisoStyle = { display: "flex", gap: 8, background: "#FBF3D9", border: "1px solid #E8D48A", color: "#7A6A1E", borderRadius: 10, padding: "12px 14px", fontSize: 13, marginBottom: 14 };
 
+// Mensalidades do e-mail (migração 278). O boleto desses remetentes já é a
+// cobrança do serviço (internet, ACIRV…). Ao abrir a tela, a IA lê valor e
+// vencimento de cada boleto novo e lança em Contas a pagar. A mesma fatura
+// que chega em mais de um e-mail vira uma conta só (o banco junta).
+function MensalidadesEmail({ pendentes, lancadas, onMudou }) {
+  const [rodando, setRodando] = useState(false);
+  const [falhas, setFalhas] = useState({});      // id -> { valor, vencimento, erro }
+  const [aviso, setAviso] = useState("");
+  const [salvando, setSalvando] = useState(null);
+  const tentados = useRef(new Set());
+
+  const remetente = (d) => {
+    const m = String(d.email_de || "").match(/<([^>]+)>/);
+    return (m ? m[1] : String(d.email_de || "").replace(/"/g, "")).trim();
+  };
+  const dataBR = (iso) => (iso ? String(iso).slice(0, 10).split("-").reverse().join("/") : "—");
+  const numero = (v) => Number(String(v || "").replace(/\./g, "").replace(",", "."));
+
+  const lancar = async (d, valor, vencimento) => {
+    const { data, error } = await supabase.rpc("lancar_mensalidade", { p_boleto: d.id, p_valor: valor, p_vencimento: vencimento });
+    if (error) throw new Error(/lancar_mensalidade/.test(error.message || "") ? "Falta rodar a migração 278 no Supabase." : error.message);
+    return data;
+  };
+
+  useEffect(() => {
+    const novos = pendentes.filter((d) => !tentados.current.has(d.id));
+    if (!novos.length) return;
+    novos.forEach((d) => tentados.current.add(d.id));
+    (async () => {
+      setRodando(true);
+      let lancou = 0, juntou = 0;
+      const erros = {};
+      for (const d of novos) {
+        try {
+          let valor = Number(d.valor_total) || 0;
+          let venc = Array.isArray(d.parcelas) && d.parcelas[0]?.vencimento ? d.parcelas[0].vencimento : "";
+          if (!valor || !venc) {
+            const { data, error } = await supabase.functions.invoke("ler-boleto", { body: { documento_id: d.id } });
+            if (error || data?.error) throw new Error("a IA não conseguiu ler o boleto");
+            valor = Number(data.valor) || 0;
+            venc = data.vencimento || "";
+          }
+          if (!valor || !venc) throw new Error(!valor ? "a IA não achou o valor" : "a IA não achou o vencimento");
+          const r = await lancar(d, valor, venc);
+          if (r === "juntou") juntou++; else if (r === "lancou") lancou++;
+        } catch (e) {
+          erros[d.id] = { valor: "", vencimento: "", erro: e.message || String(e) };
+        }
+      }
+      setFalhas((f) => ({ ...f, ...erros }));
+      setRodando(false);
+      if (lancou || juntou) {
+        setAviso(`${lancou} ${lancou === 1 ? "mensalidade lançada" : "mensalidades lançadas"} em Contas a pagar`
+          + (juntou ? ` · ${juntou} ${juntou === 1 ? "e-mail repetido juntado" : "e-mails repetidos juntados"} à mesma fatura` : "") + ".");
+        onMudou();
+      }
+    })();
+  }, [pendentes]);
+
+  const lancarManual = async (d) => {
+    const f = falhas[d.id] || {};
+    const valor = numero(f.valor);
+    if (!valor || valor <= 0) { setFalhas((x) => ({ ...x, [d.id]: { ...f, erro: "Informe o valor." } })); return; }
+    if (!f.vencimento) { setFalhas((x) => ({ ...x, [d.id]: { ...f, erro: "Informe o vencimento." } })); return; }
+    setSalvando(d.id);
+    try {
+      const r = await lancar(d, valor, f.vencimento);
+      setAviso(r === "juntou" ? "Era a mesma fatura de outro e-mail: juntei à conta que já existia." : "Mensalidade lançada em Contas a pagar.");
+      setFalhas((x) => { const y = { ...x }; delete y[d.id]; return y; });
+      onMudou();
+    } catch (e) {
+      setFalhas((x) => ({ ...x, [d.id]: { ...f, erro: e.message } }));
+    }
+    setSalvando(null);
+  };
+
+  const desfazer = async (d) => {
+    if (!window.confirm("Tirar esta conta de Contas a pagar? O boleto volta para a lista de boletos, para você tratar à mão.")) return;
+    setSalvando(d.id);
+    const { error } = await supabase.rpc("desfazer_mensalidade", { p_documento: d.id });
+    setSalvando(null);
+    if (error) { setAviso(error.message); return; }
+    setAviso("Desfeito: o boleto voltou para a lista de boletos.");
+    onMudou();
+  };
+
+  const campo = { border: "1px solid #E8E2D2", borderRadius: 8, padding: "6px 8px", fontSize: 13, fontFamily: "inherit", boxSizing: "border-box" };
+  const pendentesComFalha = pendentes.filter((d) => falhas[d.id]);
+  const lendoAgora = pendentes.filter((d) => !falhas[d.id]);
+
+  return (
+    <div style={{ ...cardStyle, marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 14, fontWeight: 800 }}>Mensalidades do e-mail · lançadas sozinhas</div>
+        <div style={{ fontSize: 11.5, color: "#8A8778" }}>internet, associação… o boleto já é a cobrança</div>
+      </div>
+      {aviso && <div style={{ fontSize: 12.5, color: "#0F6E56", marginTop: 6 }}>{aviso}</div>}
+
+      {rodando && lendoAgora.length > 0 && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#8A8778", marginTop: 10 }}>
+          <Loader2 size={15} /> A IA está lendo {lendoAgora.length} {lendoAgora.length === 1 ? "boleto" : "boletos"}…
+        </div>
+      )}
+
+      {pendentesComFalha.map((d) => {
+        const f = falhas[d.id];
+        return (
+          <div key={d.id} style={{ borderTop: "1px solid #F0EBDD", marginTop: 10, paddingTop: 10, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <AlertTriangle size={16} color="#B07A12" />
+            <div style={{ flex: 1, minWidth: 180 }}>
+              <div style={{ fontSize: 13, fontWeight: 700 }}>{d.fornecedor || remetente(d)}</div>
+              <div style={{ fontSize: 11.5, color: "#8A6A0F" }}>{f.erro} — olhe o boleto e digite</div>
+            </div>
+            {(d.arquivo_path || (Array.isArray(d.anexos) && d.anexos.length > 0)) && (
+              <button onClick={() => abrirPreview((Array.isArray(d.anexos) && d.anexos.find((a) => a.tipo === "boleto")?.path) || d.arquivo_path)}
+                style={ghostIconBtn} aria-label="Ver o boleto" title="Ver o boleto"><Eye size={16} /></button>
+            )}
+            <input value={f.valor} inputMode="decimal" placeholder="valor" aria-label="Valor"
+              onChange={(e) => setFalhas((x) => ({ ...x, [d.id]: { ...f, valor: e.target.value } }))} style={{ ...campo, width: 90 }} />
+            <input type="date" value={f.vencimento} aria-label="Vencimento"
+              onChange={(e) => setFalhas((x) => ({ ...x, [d.id]: { ...f, vencimento: e.target.value } }))} style={{ ...campo, width: 140 }} />
+            <button onClick={() => lancarManual(d)} disabled={salvando === d.id}
+              style={{ ...btnSecondary, background: "#22231F", color: "#F3EFE3", border: "none", padding: "6px 10px", fontSize: 12 }}>
+              {salvando === d.id ? "Lançando…" : "Lançar"}
+            </button>
+          </div>
+        );
+      })}
+
+      {lancadas.map((d) => (
+        <div key={d.id} style={{ borderTop: "1px solid #F0EBDD", marginTop: 10, paddingTop: 10, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ flex: 1, minWidth: 180 }}>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>{d.fornecedor || remetente(d)}</div>
+            <div style={{ fontSize: 11.5, color: "#8A8778" }}>
+              {brl(d.conta?.valor_total ?? d.valor_total)} · vence {dataBR(d.conta?.data_vencimento || d.parcelas?.[0]?.vencimento)}
+              {d.juntados > 0 ? ` · ${d.juntados + 1} e-mails da mesma fatura → 1 conta` : ""}
+            </div>
+          </div>
+          <span style={{ fontSize: 11.5, padding: "3px 9px", borderRadius: 8,
+            background: d.conta?.status === "pago" ? "#EAF3DE" : "#E1F5EE", color: d.conta?.status === "pago" ? "#27500A" : "#085041" }}>
+            {d.conta?.status === "pago" ? "paga" : "em Contas a pagar"}
+          </span>
+          {d.conta?.status !== "pago" && (
+            <button onClick={() => desfazer(d)} disabled={salvando === d.id}
+              style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12 }}>Desfazer</button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+
 // ---------------------------------------------------------------------------
 // Boletos do e-mail (migrações 274 e 275)
 //
@@ -3724,6 +3913,9 @@ function BoletosEmail({ boletos, onMudou, onExcluir, onCompraManual }) {
                 style={{ ...escuro, padding: "6px 10px", fontSize: 12 }}>
                 {ab ? "Fechar" : "Ligar à compra"}
               </button>
+              <button onClick={() => destino(d, "mensalidade")} disabled={salvando === d.id}
+                title="Internet, associação, aluguel: o boleto já é a cobrança. Lança em Contas a pagar, e os próximos desse remetente também."
+                style={{ ...btnSecondary, padding: "6px 10px", fontSize: 12, color: "#185FA5", borderColor: "#B5D4F4" }}>É mensalidade</button>
               <button onClick={() => onExcluir(d)} style={{ ...ghostIconBtn, color: "#C4432B" }} aria-label="Excluir"><Trash2 size={16} /></button>
             </div>
 
