@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
   ChevronLeft, Loader2, AlertTriangle, RefreshCw, Search, Users, Megaphone,
-  MessageCircle, ChevronDown, ChevronUp, CheckCircle2, XCircle, Phone, GraduationCap, Download,
+  MessageCircle, ChevronDown, ChevronUp, CheckCircle2, XCircle, Phone, GraduationCap, Download, Cake,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { podeEditar } from "../lib/permissoes";
 import CrmAtendimento from "./CrmAtendimento";
 import CrmAgente from "./CrmAgente";
 import CrmCampanhas from "./CrmCampanhas";
+import CrmParabens from "./CrmParabens";
 import { PlacarClientes } from "./Placar";
 import CrmAniversariantes from "./CrmAniversariantes";
 
@@ -24,6 +25,9 @@ import CrmAniversariantes from "./CrmAniversariantes";
 //
 // Campanhas (fase 3): migração 123 + Edge Function crm-campanhas. Ficam em
 // CrmCampanhas.jsx.
+//
+// Parabéns automático: migração 285 + Edge Function crm-campanhas. Fica em
+// CrmParabens.jsx.
 // ---------------------------------------------------------------------------
 
 const ABAS = [
@@ -31,6 +35,7 @@ const ABAS = [
   { chave: "clientes", label: "Clientes", icone: Users },
   { chave: "agente", label: "Treinar o agente", icone: GraduationCap },
   { chave: "campanhas", label: "Campanhas", icone: Megaphone },
+  { chave: "parabens", label: "Parabéns", icone: Cake },
 ];
 
 // Mês de hoje em Rio Verde, para o filtro de aniversariantes (migração 131
@@ -162,6 +167,7 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
           <AbaClientes key={`clientes-${visita}`} perfil={perfil} permissoes={permissoes} filtroInicial={filtroClientes} />
         )}
         {aba === "campanhas" && <CrmCampanhas permissoes={permissoes} />}
+        {aba === "parabens" && <CrmParabens permissoes={permissoes} />}
         {aba === "atendimento" && (
           <CrmAtendimento key={`atendimento-${visita}`} permissoes={permissoes} conversaInicialId={conversaParaAbrir} />
         )}
