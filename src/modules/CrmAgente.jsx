@@ -244,7 +244,7 @@ function ConexaoKong({ editar }) {
           {bolinha(true)}
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontWeight: 700, fontSize: 15, color: "#22231F" }}>{oficial.nome} · {telefoneBonito(oficial.numero)}</div>
-            <div style={{ fontSize: 12, color: "#8A8778" }}>Só no painel. Campanhas saem por aqui.</div>
+            <div style={{ fontSize: 12, color: "#8A8778" }}>Só no painel. O parabéns automático sai por aqui.</div>
           </div>
           <AgenteNaLinha linha={oficial} editar={editar} onMudou={carregar} onErro={setErro} />
         </div>
@@ -258,7 +258,7 @@ function ConexaoKong({ editar }) {
           <div style={{ fontSize: 12, color: "#8A8778" }}>
             No celular e no painel. As ligações continuam no celular.
             {ativo && " Quando alguém responde pelo celular, o agente fica quieto naquela conversa."}
-            {" "}Campanha nunca sai por esta linha.
+            {" "}As campanhas saem por aqui.
           </div>
         </div>
         {ativo && <AgenteNaLinha linha={balcao} editar={editar} onMudou={carregar} onErro={setErro} />}
