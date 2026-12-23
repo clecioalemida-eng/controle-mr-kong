@@ -203,6 +203,16 @@ function faltaMigracao(msg) {
   return /does not exist|não existe|schema cache|Could not find/i.test(msg || "");
 }
 
+// A Meta devolve o limite como TIER_250, TIER_2K, TIER_UNLIMITED...
+const QUALIDADE = { GREEN: "alta", YELLOW: "média", RED: "baixa" };
+function limiteDaMeta(t) {
+  if (!t) return "não informado";
+  const v = String(t).replace(/^TIER_/, "");
+  if (v === "UNLIMITED") return "sem limite";
+  const n = /K$/.test(v) ? Number(v.slice(0, -1)) * 1000 : Number(v);
+  return n ? `${n.toLocaleString("pt-BR")} clientes por dia` : v;
+}
+
 // ===========================================================================
 export default function CrmCampanhas({ permissoes }) {
   const editar = podeEditar(permissoes, "crm");
@@ -234,6 +244,20 @@ export default function CrmCampanhas({ permissoes }) {
   }, []);
 
   useEffect(() => { carregar(); }, [carregar]);
+
+  // Situação do número da loja na Meta (limite por dia e qualidade).
+  const [numeroMeta, setNumeroMeta] = useState(null);
+  useEffect(() => {
+    if (!editar) return;
+    let vivo = true;
+    supabase.functions.invoke("crm-campanhas", { body: { acao: "numero_campanha" } })
+      .then(async ({ data, error }) => {
+        let erroMeta = data?.error || "";
+        if (error) { try { erroMeta = (await error.context.json())?.error; } catch (_) { erroMeta = error.message; } }
+        if (vivo) setNumeroMeta(erroMeta ? { erro: erroMeta } : data);
+      });
+    return () => { vivo = false; };
+  }, [editar]);
 
   // enquanto tem campanha andando, atualiza sozinho a cada 30s
   useEffect(() => {
@@ -288,6 +312,13 @@ export default function CrmCampanhas({ permissoes }) {
         {" "}“Não quero mais promoções”: quem tocar nele (ou mandar SAIR) não recebe mais. Cada cliente recebe
         no máximo uma campanha por semana. Acompanhe a qualidade do número no Gerenciador do WhatsApp: muita
         denúncia de cliente derruba o limite de envio.
+        <div style={{ marginTop: 6 }}>
+          As campanhas saem pelo <b>(64) 99266-7645</b>, o número da loja.
+          {numeroMeta && !numeroMeta.erro && (
+            <> Limite da Meta: <b>{limiteDaMeta(numeroMeta.limite)}</b> · qualidade: <b>{QUALIDADE[numeroMeta.qualidade] || "sem nota ainda"}</b>.</>
+          )}
+          {numeroMeta?.erro && <> Não consegui ler o limite na Meta: {numeroMeta.erro}</>}
+        </div>
       </div>
 
       {erroBaixa && (
