@@ -12,6 +12,11 @@
 //                         promoção só sai com modelo aprovado)
 //        "status_modelo"  pergunta à Meta se o modelo já foi aprovado
 //        "teste"          manda a mensagem aprovada para um número só (o seu)
+//        "parabens_modelo" / "parabens_status" / "parabens_teste"
+//                         o mesmo, para o parabéns automático (migração 285)
+//
+//   Com x-cron-segredo e acao "parabens" (a cada 5 min): manda os parabéns do
+//   dia. Quem recebe, o limite do mês e o "uma vez por ano" são do banco.
 //
 // Configuração no Supabase: "Verify JWT" DESLIGADO (o robô do banco não tem
 // login). A segurança vem do segredo do robô e, no painel, do login
@@ -43,7 +48,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const segredo = req.headers.get("x-cron-segredo");
-    if (segredo) return await robo(segredo);
+    if (segredo) {
+      const corpo = await req.json().catch(() => ({}));
+      return corpo?.acao === "parabens" ? await roboParabens(segredo) : await robo(segredo);
+    }
     return await painel(req);
   } catch (e) {
     console.error("crm-campanhas", e);
@@ -92,15 +100,32 @@ function problemasDoTexto(texto: string): string | null {
 // ===========================================================================
 // Meta
 // ===========================================================================
-// Campanha sai SEMPRE pela linha oficial, os segredos do Supabase. A linha do
-// balcão (wa_conexao, migração 184) é para atendimento: promoção por ela
-// misturaria o número do dia a dia com disparo, e nem os modelos valem lá.
-function contaOficial() {
+// Cada campanha diz por qual linha sai (crm_campanhas.linha, migração 237):
+//   coexistencia  (64) 99266-7645, o número da loja. É o padrão desde
+//                 23/12/2026, decisão do Rodrigo e do Clécio: o cliente recebe
+//                 e responde no número que já conhece. Acesso em wa_conexao.
+//   oficial       (64) 99246-8524, só na API. Acesso nos segredos do Supabase.
+// Modelo aprovado vale só na conta onde foi criado: trocou a linha, tem que
+// mandar aprovar de novo. O parabéns automático continua na oficial.
+type Conta = { token: string; phone: string; waba: string };
+
+function contaOficial(): Conta {
   return { token: env("WHATSAPP_TOKEN"), phone: env("WHATSAPP_PHONE_NUMBER_ID"), waba: env("WHATSAPP_WABA_ID") };
 }
 
-async function meta(caminho: string, init: RequestInit = {}) {
-  const conta = contaOficial();
+// Linha desconhecida ou desconectada dá erro: nunca sai pelo outro número.
+async function contaDaLinha(linha: unknown): Promise<Conta> {
+  if (linha === "oficial") return contaOficial();
+  if (linha !== "coexistencia") throw new Error("Não sei por qual número esta campanha sai.");
+  const { data: cx } = await admin.from("wa_conexao")
+    .select("ativo, token, phone_number_id, waba_id").eq("id", 1).maybeSingle();
+  if (!cx?.ativo || !cx.token || !cx.phone_number_id || !cx.waba_id) {
+    throw new Error("O número da loja (Balcão) não está conectado no painel.");
+  }
+  return { token: cx.token, phone: cx.phone_number_id, waba: cx.waba_id };
+}
+
+async function meta(caminho: string, init: RequestInit = {}, conta: Conta = contaOficial()) {
   caminho = caminho.replace("{WABA}", conta.waba).replace("{PHONE}", conta.phone);
   const r = await fetch(`${GRAPH}${caminho}`, {
     ...init,
@@ -123,10 +148,34 @@ function statusDaMeta(s: string | undefined) {
   return "pendente";
 }
 
+// Cria o modelo na Meta com os botões "Ver cardápio" (se pedido) e o de sair.
+async function criarModelo(nome: string, textoPainel: string, botaoCardapio: boolean, conta: Conta = contaOficial()) {
+  const { data: cfg } = await admin.from("agente_config").select("link_cardapio").eq("id", 1).maybeSingle();
+  const link = String(cfg?.link_cardapio ?? "").trim();
+  const { corpo: texto, ordem } = paraModelo(textoPainel);
+  const exemplo = { nome: "Ana", favorito: "Orangotango" } as Record<string, string>;
+  // deno-lint-ignore no-explicit-any
+  const componentes: any[] = [{
+    type: "BODY", text: texto,
+    ...(ordem.length ? { example: { body_text: [ordem.map((v) => exemplo[v])] } } : {}),
+  }];
+  // deno-lint-ignore no-explicit-any
+  const botoes: any[] = [];
+  if (botaoCardapio && /^https?:\/\//.test(link)) botoes.push({ type: "URL", text: "Ver cardápio", url: link });
+  botoes.push({ type: "QUICK_REPLY", text: TEXTO_SAIR });
+  componentes.push({ type: "BUTTONS", buttons: botoes });
+  const r = await meta(`/{WABA}/message_templates`, {
+    method: "POST",
+    body: JSON.stringify({ name: nome, category: "MARKETING", language: IDIOMA, components: componentes }),
+  }, conta);
+  return statusDaMeta(r?.status);
+}
+
 // deno-lint-ignore no-explicit-any
 async function atualizarModelo(c: any) {
   if (!c.modelo_nome) return c;
-  const r = await meta(`/{WABA}/message_templates?name=${encodeURIComponent(c.modelo_nome)}&fields=name,status,rejected_reason`);
+  const r = await meta(`/{WABA}/message_templates?name=${encodeURIComponent(c.modelo_nome)}&fields=name,status,rejected_reason`,
+    {}, await contaDaLinha(c.linha));
   // deno-lint-ignore no-explicit-any
   const m = (r?.data ?? []).find((x: any) => x.name === c.modelo_nome);
   if (!m) return c;
@@ -149,6 +198,7 @@ function formatosDoNumero(para: string): string[] {
 
 async function enviarModelo(
   para: string, modeloNome: string, texto: string, cli: { nome?: string | null; favorito?: string | null },
+  conta: Conta = contaOficial(),
 ): Promise<{ id?: string; wa_id?: string }> {
   const { ordem } = paraModelo(texto);
   // deno-lint-ignore no-explicit-any
@@ -164,7 +214,7 @@ async function enviarModelo(
           messaging_product: "whatsapp", to: numero, type: "template",
           template: { name: modeloNome, language: { code: IDIOMA }, components: componentes },
         }),
-      });
+      }, conta);
       return {
         id: r?.messages?.[0]?.id as string | undefined,
         wa_id: r?.contacts?.[0]?.wa_id as string | undefined,
@@ -185,9 +235,9 @@ function textoFinal(texto: string, cli: { nome?: string | null; favorito?: strin
 // Guarda a mensagem da campanha na conversa do cliente: assim a atendente vê
 // o que foi mandado e o agente sabe do que o cliente está falando se ele
 // responder a promoção.
-async function gravarNaConversa(telefone: string, nome: string | null, texto: string, waMsgId?: string) {
-  // A conversa é a da linha oficial, mesmo que o cliente também fale no balcão.
-  const { data: linha } = await admin.from("wa_linhas").select("id").eq("tipo", "oficial").maybeSingle();
+async function gravarNaConversa(telefone: string, nome: string | null, texto: string, waMsgId?: string, tipoLinha = "oficial") {
+  // A conversa é a da linha por onde a mensagem saiu: a resposta chega por ela.
+  const { data: linha } = await admin.from("wa_linhas").select("id").eq("tipo", tipoLinha).maybeSingle();
   if (!linha) return;
   const naLinha = () => admin.from("wa_conversas").select("id").eq("telefone", telefone).eq("linha_id", linha.id).maybeSingle();
   let { data: conversa } = await naLinha();
@@ -224,6 +274,13 @@ async function robo(segredo: string) {
   const { data: fila, error } = await admin.rpc("crm_campanha_fila");
   if (error) { console.error("fila", error); return json({ error: error.message }, 500); }
 
+  // por qual linha sai cada campanha da fila
+  const ids = [...new Set((fila ?? []).map((i: { campanha_id: string }) => i.campanha_id))];
+  const { data: donas } = ids.length
+    ? await admin.from("crm_campanhas").select("id, linha").in("id", ids)
+    : { data: [] };
+  const linhaDe = new Map((donas ?? []).map((c: { id: string; linha: string }) => [c.id, c.linha]));
+
   let enviados = 0;
   for (const item of fila ?? []) {
     // o cliente pode ter mandado SAIR depois do agendamento
@@ -233,11 +290,12 @@ async function robo(segredo: string) {
       continue;
     }
     try {
-      const waMsgId = (await enviarModelo(item.telefone, item.modelo_nome, item.texto, item)).id;
+      const linha = linhaDe.get(item.campanha_id);
+      const waMsgId = (await enviarModelo(item.telefone, item.modelo_nome, item.texto, item, await contaDaLinha(linha))).id;
       await admin.from("crm_campanha_envios").update({
         status: "enviado", wa_msg_id: waMsgId ?? null, enviado_em: new Date().toISOString(), erro: null,
       }).eq("id", item.envio_id);
-      await gravarNaConversa(item.telefone, item.nome, textoFinal(item.texto, item), waMsgId);
+      await gravarNaConversa(item.telefone, item.nome, textoFinal(item.texto, item), waMsgId, linha);
       enviados++;
     } catch (e) {
       await admin.from("crm_campanha_envios").update({
@@ -267,6 +325,22 @@ async function painel(req: Request) {
   const corpo = await req.json().catch(() => ({}));
 
   if (corpo.acao === "escrever") return json(await escrever(corpo));
+  if (String(corpo.acao ?? "").startsWith("parabens_")) return await painelParabens(corpo);
+
+  // situação do número da loja na Meta: limite por dia e qualidade (só lê)
+  if (corpo.acao === "numero_campanha") {
+    try {
+      const conta = await contaDaLinha("coexistencia");
+      const n = await meta("/{PHONE}?fields=display_phone_number,quality_rating,messaging_limit_tier", {}, conta);
+      const novo = await meta("/{PHONE}?fields=whatsapp_business_manager_messaging_limit", {}, conta).catch(() => ({}));
+      return json({
+        ok: true, numero: n?.display_phone_number ?? null, qualidade: n?.quality_rating ?? null,
+        limite: novo?.whatsapp_business_manager_messaging_limit ?? n?.messaging_limit_tier ?? null,
+      });
+    } catch (e) {
+      return json({ error: String((e as Error)?.message || e) }, 502);
+    }
+  }
 
   const { data: c } = corpo.campanha_id
     ? await admin.from("crm_campanhas").select("*").eq("id", corpo.campanha_id).maybeSingle()
@@ -278,31 +352,11 @@ async function painel(req: Request) {
     const problema = problemasDoTexto(c.texto);
     if (problema) return json({ error: problema }, 400);
 
-    const { data: cfg } = await admin.from("agente_config").select("link_cardapio").eq("id", 1).maybeSingle();
-    const link = String(cfg?.link_cardapio ?? "").trim();
-    const { corpo: texto, ordem } = paraModelo(c.texto);
-    const exemplo = { nome: "Ana", favorito: "Orangotango" } as Record<string, string>;
     // Nome único a cada envio: se a Meta recusar, a pessoa corrige o texto e
     // manda de novo com outro nome (a Meta não deixa reaproveitar o nome).
     const nome = `kong_${String(c.id).replace(/-/g, "").slice(0, 8)}_${Date.now().toString(36)}`;
-
-    // deno-lint-ignore no-explicit-any
-    const componentes: any[] = [{
-      type: "BODY", text: texto,
-      ...(ordem.length ? { example: { body_text: [ordem.map((v) => exemplo[v])] } } : {}),
-    }];
-    // deno-lint-ignore no-explicit-any
-    const botoes: any[] = [];
-    if (c.botao_cardapio && /^https?:\/\//.test(link)) botoes.push({ type: "URL", text: "Ver cardápio", url: link });
-    botoes.push({ type: "QUICK_REPLY", text: TEXTO_SAIR });
-    componentes.push({ type: "BUTTONS", buttons: botoes });
-
     try {
-      const r = await meta(`/{WABA}/message_templates`, {
-        method: "POST",
-        body: JSON.stringify({ name: nome, category: "MARKETING", language: IDIOMA, components: componentes }),
-      });
-      const status = statusDaMeta(r?.status);
+      const status = await criarModelo(nome, c.texto, c.botao_cardapio, await contaDaLinha(c.linha));
       await admin.from("crm_campanhas").update({ modelo_nome: nome, modelo_status: status, modelo_motivo: null }).eq("id", c.id);
       return json({ ok: true, modelo_status: status });
     } catch (e) {
@@ -324,15 +378,11 @@ async function painel(req: Request) {
   if (corpo.acao === "teste") {
     if (!c) return json({ error: "Campanha não encontrada." }, 404);
     if (c.modelo_status !== "aprovado") return json({ error: "O teste só funciona depois que a Meta aprovar a mensagem." }, 409);
-    // aceita 64 99999-0000, 064 99999-0000, +55 64 ... e por aí vai
-    const so = String(corpo.telefone ?? "").replace(/\D/g, "").replace(/^0+/, "");
-    const semPais = so.startsWith("55") ? so.slice(2) : so;
-    if (semPais.length !== 10 && semPais.length !== 11) {
-      return json({ error: "Número estranho. Escreva com DDD e sem o zero, ex.: 64 99999-0000." }, 400);
-    }
-    const numero = `55${semPais}`;
+    const numero = numeroDigitado(corpo.telefone);
+    if (!numero) return json({ error: NUMERO_ESTRANHO }, 400);
     try {
-      const env = await enviarModelo(numero, c.modelo_nome, c.texto, { nome: corpo.nome ?? "Teste", favorito: "Orangotango" });
+      const env = await enviarModelo(numero, c.modelo_nome, c.texto, { nome: corpo.nome ?? "Teste", favorito: "Orangotango" },
+        await contaDaLinha(c.linha));
       // Guarda o teste: o aviso de "entregue" ou "falhou" chega depois, pelo
       // webhook, e a tela mostra o resultado de verdade (migração 130).
       await admin.from("crm_campanhas").update({
@@ -354,6 +404,111 @@ async function painel(req: Request) {
     }
   }
 
+  return json({ error: "Ação desconhecida." }, 400);
+}
+
+// ===========================================================================
+// Parabéns automático (migração 285)
+// ===========================================================================
+const NUMERO_ESTRANHO = "Número estranho. Escreva com DDD e sem o zero, ex.: 64 99999-0000.";
+
+// aceita 64 99999-0000, 064 99999-0000, +55 64 ... e por aí vai
+function numeroDigitado(t: unknown): string | null {
+  const so = String(t ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  const semPais = so.startsWith("55") && so.length > 11 ? so.slice(2) : so;
+  return semPais.length === 10 || semPais.length === 11 ? `55${semPais}` : null;
+}
+
+// Texto novo aprovado entra no lugar do antigo. Enquanto a Meta não aprova (ou
+// se recusar), continua saindo o texto que já valia.
+async function conferirModeloParabens() {
+  const { data: p, error } = await admin.from("crm_parabens_config").select("*").eq("id", 1).single();
+  if (error) throw new Error("Falta rodar a migração 285 no Supabase.");
+  if (!p.novo_nome) return p;
+  const r = await meta(`/{WABA}/message_templates?name=${encodeURIComponent(p.novo_nome)}&fields=name,status,rejected_reason`);
+  // deno-lint-ignore no-explicit-any
+  const m = (r?.data ?? []).find((x: any) => x.name === p.novo_nome);
+  if (!m) return p;
+  const status = statusDaMeta(m.status);
+  const mudou = status === "aprovado"
+    ? { modelo_nome: p.novo_nome, modelo_texto: p.novo_texto, novo_nome: null, novo_texto: null, novo_status: null, novo_motivo: null }
+    : {
+      novo_status: status,
+      novo_motivo: status === "rejeitado"
+        ? (m.rejected_reason && m.rejected_reason !== "NONE" ? m.rejected_reason : m.status) : null,
+    };
+  // só grava se ninguém mandou outro texto nesse meio tempo
+  await admin.from("crm_parabens_config").update(mudou).eq("id", 1).eq("novo_nome", p.novo_nome);
+  return { ...p, ...mudou };
+}
+
+async function roboParabens(segredo: string) {
+  const { data: s } = await admin.from("crm_segredos").select("cron").eq("id", 1).single();
+  if (!s?.cron || s.cron !== segredo) return json({ error: "segredo inválido" }, 401);
+
+  const { data: cfg } = await admin.from("crm_parabens_config").select("novo_status").eq("id", 1).maybeSingle();
+  if (cfg?.novo_status === "pendente") {
+    try { await conferirModeloParabens(); } catch (e) { console.error("modelo do parabéns", e); }
+  }
+
+  const { data: fila, error } = await admin.rpc("crm_parabens_fila");
+  if (error) { console.error("fila do parabéns", error); return json({ error: error.message }, 500); }
+
+  let enviados = 0;
+  for (const [i, item] of (fila ?? []).entries()) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 5000 + Math.random() * 5000));
+    let waMsgId: string | undefined;
+    try {
+      waMsgId = (await enviarModelo(item.telefone, item.modelo_nome, item.texto, item)).id;
+    } catch (e) {
+      await admin.from("crm_parabens_envios").update({
+        status: "falhou", erro: String((e as Error)?.message || e).slice(0, 300),
+      }).eq("id", item.envio_id);
+      continue;
+    }
+    await admin.from("crm_parabens_envios").update({
+      status: "enviado", wa_msg_id: waMsgId ?? null, enviado_em: new Date().toISOString(),
+    }).eq("id", item.envio_id);
+    enviados++;
+    try { await gravarNaConversa(item.telefone, item.nome, textoFinal(item.texto, item), waMsgId); }
+    catch (e) { console.error("parabéns: conversa não gravada", e); }
+  }
+  return json({ ok: true, enviados });
+}
+
+// deno-lint-ignore no-explicit-any
+async function painelParabens(corpo: any) {
+  try {
+    if (corpo.acao === "parabens_modelo") {
+      const { data: p, error } = await admin.from("crm_parabens_config").select("*").eq("id", 1).single();
+      if (error) return json({ error: "Falta rodar a migração 285 no Supabase." }, 400);
+      const problema = problemasDoTexto(p.texto);
+      if (problema) return json({ error: problema }, 400);
+      if (p.novo_status === "pendente" && p.novo_texto === p.texto) return json({ error: "Este texto já está esperando a Meta." }, 409);
+      if (p.modelo_nome && p.modelo_texto === p.texto) return json({ error: "Este texto já está aprovado." }, 409);
+      const nome = `kong_parabens_${Date.now().toString(36)}`;
+      const status = await criarModelo(nome, p.texto, true);
+      const { error: e2 } = await admin.from("crm_parabens_config").update(status === "aprovado"
+        ? { modelo_nome: nome, modelo_texto: p.texto, novo_nome: null, novo_texto: null, novo_status: null, novo_motivo: null }
+        : { novo_nome: nome, novo_texto: p.texto, novo_status: status, novo_motivo: null }).eq("id", 1);
+      if (e2) return json({ error: e2.message }, 500);
+      return json({ ok: true, status });
+    }
+    if (corpo.acao === "parabens_status") {
+      const p = await conferirModeloParabens();
+      return json({ ok: true, status: p.novo_status ?? (p.modelo_nome ? "aprovado" : null) });
+    }
+    if (corpo.acao === "parabens_teste") {
+      const p = await conferirModeloParabens();
+      if (!p.modelo_nome) return json({ error: "O teste só funciona depois que a Meta aprovar a mensagem." }, 409);
+      const numero = numeroDigitado(corpo.telefone);
+      if (!numero) return json({ error: NUMERO_ESTRANHO }, 400);
+      await enviarModelo(numero, p.modelo_nome, p.modelo_texto, { nome: corpo.nome ?? "Teste", favorito: "Orangotango" });
+      return json({ ok: true });
+    }
+  } catch (e) {
+    return json({ error: `A Meta recusou: ${String((e as Error)?.message || e)}` }, 502);
+  }
   return json({ error: "Ação desconhecida." }, 400);
 }
 
