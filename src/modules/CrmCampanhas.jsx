@@ -459,10 +459,14 @@ function Editor({ inicial, editar, onVoltar, onSalvo }) {
     if (!c.texto.trim()) { setErro("Escreva a mensagem."); return; }
     setSalvando(true);
     setErro("");
-    const mudouMensagem = inicial?.id && (inicial.texto !== c.texto || inicial.botao_cardapio !== c.botao_cardapio);
+    const imagem = String(c.imagem_url || "").trim();
+    if (imagem && !/^https:\/\/\S+$/.test(imagem)) { setErro("O endereço da imagem precisa começar com https:// e não ter espaço."); return; }
+    const mudouMensagem = inicial?.id && (inicial.texto !== c.texto || inicial.botao_cardapio !== c.botao_cardapio
+      || String(inicial.imagem_url || "").trim() !== imagem);
     const dados = {
       nome: c.nome.trim(), segmentos: c.segmentos, filtros, texto: c.texto.trim(),
       botao_cardapio: c.botao_cardapio, dia: c.dia || null, hora_inicio: c.hora_inicio, hora_fim: c.hora_fim,
+      imagem_url: imagem || null,
       ...(mudouMensagem ? { modelo_status: "nao_enviado", modelo_nome: null, modelo_motivo: null } : {}),
     };
     const q = inicial?.id
@@ -543,11 +547,19 @@ function Editor({ inicial, editar, onVoltar, onSalvo }) {
             <input type="checkbox" checked={c.botao_cardapio} onChange={(e) => setC({ ...c, botao_cardapio: e.target.checked })} disabled={!editar} />
             Botão “Ver cardápio” (usa o link da tela Treinar o agente)
           </label>
+
+          <div style={{ ...rotulo, marginTop: 14 }}>Imagem no topo (opcional)</div>
+          <input placeholder="Endereço da imagem, começando com https://" value={c.imagem_url || ""}
+            onChange={(e) => setC({ ...c, imagem_url: e.target.value })} style={inputStyle} disabled={!editar} />
+          <div style={{ fontSize: 12, color: "#8A8778", marginTop: 4 }}>
+            JPG ou PNG deitado (1125 × 600), até 5 MB. A imagem sai em toda mensagem: o arquivo precisa continuar no
+            ar enquanto a campanha roda. Trocar a imagem pede nova aprovação da Meta.
+          </div>
         </div>
 
         <div style={cardStyle}>
           <div style={rotulo}>Como o cliente vê</div>
-          <Previa texto={c.texto} botao={c.botao_cardapio} />
+          <Previa texto={c.texto} botao={c.botao_cardapio} imagem={c.imagem_url} />
         </div>
       </div>
 
@@ -576,11 +588,13 @@ function Editor({ inicial, editar, onVoltar, onSalvo }) {
   );
 }
 
-function Previa({ texto, botao }) {
+function Previa({ texto, botao, imagem }) {
   const partes = exemplo(texto).split(/(\*[^*\n]+\*)/g);
+  const foto = /^https:\/\/\S+$/.test(String(imagem || "").trim()) ? String(imagem).trim() : "";
   return (
     <div style={{ background: "#EFE7DC", borderRadius: 12, padding: 14 }}>
       <div style={{ background: "#FFFFFF", borderRadius: 10, padding: "10px 12px", maxWidth: 340, fontSize: 13.5, color: "#22231F", whiteSpace: "pre-wrap" }}>
+        {foto && <img src={foto} alt="" style={{ display: "block", width: "100%", borderRadius: 8, marginBottom: 8 }} />}
         {texto
           ? partes.map((p, i) => (/^\*[^*]+\*$/.test(p) ? <b key={i}>{p.slice(1, -1)}</b> : <span key={i}>{p}</span>))
           : <span style={{ color: "#8A8778" }}>A mensagem aparece aqui.</span>}
@@ -690,7 +704,7 @@ function Detalhe({ c, editar, recarregar, onVoltar, onEditar, onExcluido }) {
       <div style={gridCards}>
         <div style={cardStyle}>
           <div style={rotulo}>Mensagem</div>
-          <Previa texto={c.texto} botao={c.botao_cardapio} />
+          <Previa texto={c.texto} botao={c.botao_cardapio} imagem={c.imagem_url} />
           <div style={{ fontSize: 12, color: "#8A8778", marginTop: 8 }}>
             Público: {(c.segmentos || []).map((s) => SEG[s]?.nome || s).join(", ")}
             {c.filtros?.bairros?.length ? ` · bairros: ${c.filtros.bairros.join(", ")}` : ""}
