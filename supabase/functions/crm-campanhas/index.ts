@@ -12,6 +12,8 @@
 //                         promoção só sai com modelo aprovado)
 //        "status_modelo"  pergunta à Meta se o modelo já foi aprovado
 //        "teste"          manda a mensagem aprovada para um número só (o seu)
+//   A campanha pode levar uma imagem no topo (crm_campanhas.imagem_url,
+//   migração 238). Sem imagem, sai como sempre saiu: texto e botões.
 //        "parabens_modelo" / "parabens_status" / "parabens_teste"
 //                         o mesmo, para o parabéns automático (migração 285)
 //
@@ -148,8 +150,55 @@ function statusDaMeta(s: string | undefined) {
   return "pendente";
 }
 
+// ---------------------------------------------------------------------------
+// Imagem no topo da mensagem (crm_campanhas.imagem_url, migração 238)
+//
+// Campanha sem imagem_url continua igual: só texto e botões.
+// Com imagem_url (endereço público, https, JPG ou PNG de até 5 MB):
+//   - para aprovar o modelo, a Meta pede um exemplo já guardado nela. A função
+//     baixa a imagem e sobe pelo "Resumable Upload" do aplicativo dono do
+//     acesso; a Meta devolve uma "alça" que vai no exemplo do modelo.
+//   - no envio, a imagem vai pelo próprio endereço, em cada mensagem. Por isso
+//     o arquivo não pode sair do ar enquanto a campanha estiver rodando.
+// ---------------------------------------------------------------------------
+const APP_PADRAO = "1782492512886034"; // Mr Kong Atendimento
+
+function imagemDa(c: { imagem_url?: string | null } | null | undefined): string | null {
+  const u = String(c?.imagem_url ?? "").trim();
+  return /^https:\/\/\S+$/.test(u) ? u : null;
+}
+
+async function alcaDaImagem(url: string, conta: Conta): Promise<string> {
+  const img = await fetch(url);
+  if (!img.ok) throw new Error(`não consegui abrir a imagem (${img.status}). Confira o endereço.`);
+  const tipo = (img.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (tipo !== "image/jpeg" && tipo !== "image/png") throw new Error("a imagem precisa ser JPG ou PNG.");
+  const bytes = new Uint8Array(await img.arrayBuffer());
+  if (bytes.length > 5 * 1024 * 1024) throw new Error("a imagem passou de 5 MB. Diminua.");
+
+  // de qual aplicativo é este acesso
+  const app = env("META_APP_ID")
+    || (await meta("/app?fields=id", {}, conta).catch(() => null))?.id
+    || APP_PADRAO;
+  const sessao = await meta(
+    `/${app}/uploads?file_name=campanha.${tipo === "image/png" ? "png" : "jpg"}&file_length=${bytes.length}&file_type=${encodeURIComponent(tipo)}`,
+    { method: "POST" }, conta,
+  );
+  const r = await fetch(`${GRAPH}/${sessao.id}`, {
+    method: "POST",
+    headers: { Authorization: `OAuth ${conta.token}`, file_offset: "0" },
+    body: bytes,
+  });
+  const corpo = await r.json().catch(() => ({}));
+  if (!r.ok || !corpo?.h) throw new Error(`a Meta não aceitou a imagem: ${corpo?.error?.message || r.status}`);
+  return corpo.h as string;
+}
+
 // Cria o modelo na Meta com os botões "Ver cardápio" (se pedido) e o de sair.
-async function criarModelo(nome: string, textoPainel: string, botaoCardapio: boolean, conta: Conta = contaOficial()) {
+// Com imagemUrl, o modelo leva a imagem no topo.
+async function criarModelo(
+  nome: string, textoPainel: string, botaoCardapio: boolean, conta: Conta = contaOficial(), imagemUrl: string | null = null,
+) {
   const { data: cfg } = await admin.from("agente_config").select("link_cardapio").eq("id", 1).maybeSingle();
   const link = String(cfg?.link_cardapio ?? "").trim();
   const { corpo: texto, ordem } = paraModelo(textoPainel);
@@ -159,6 +208,9 @@ async function criarModelo(nome: string, textoPainel: string, botaoCardapio: boo
     type: "BODY", text: texto,
     ...(ordem.length ? { example: { body_text: [ordem.map((v) => exemplo[v])] } } : {}),
   }];
+  if (imagemUrl) {
+    componentes.unshift({ type: "HEADER", format: "IMAGE", example: { header_handle: [await alcaDaImagem(imagemUrl, conta)] } });
+  }
   // deno-lint-ignore no-explicit-any
   const botoes: any[] = [];
   if (botaoCardapio && /^https?:\/\//.test(link)) botoes.push({ type: "URL", text: "Ver cardápio", url: link });
@@ -198,13 +250,15 @@ function formatosDoNumero(para: string): string[] {
 
 async function enviarModelo(
   para: string, modeloNome: string, texto: string, cli: { nome?: string | null; favorito?: string | null },
-  conta: Conta = contaOficial(),
+  conta: Conta = contaOficial(), imagemUrl: string | null = null,
 ): Promise<{ id?: string; wa_id?: string }> {
   const { ordem } = paraModelo(texto);
   // deno-lint-ignore no-explicit-any
   const componentes: any[] = ordem.length
     ? [{ type: "body", parameters: ordem.map((v) => ({ type: "text", text: valorVariavel(v, cli) })) }]
     : [];
+  // modelo com imagem no topo: a imagem vai em toda mensagem
+  if (imagemUrl) componentes.unshift({ type: "header", parameters: [{ type: "image", image: { link: imagemUrl } }] });
   let ultimo: unknown = null;
   for (const numero of formatosDoNumero(para)) {
     try {
@@ -277,9 +331,10 @@ async function robo(segredo: string) {
   // por qual linha sai cada campanha da fila
   const ids = [...new Set((fila ?? []).map((i: { campanha_id: string }) => i.campanha_id))];
   const { data: donas } = ids.length
-    ? await admin.from("crm_campanhas").select("id, linha").in("id", ids)
+    ? await admin.from("crm_campanhas").select("id, linha, imagem_url").in("id", ids)
     : { data: [] };
   const linhaDe = new Map((donas ?? []).map((c: { id: string; linha: string }) => [c.id, c.linha]));
+  const imagemDe = new Map((donas ?? []).map((c: { id: string; imagem_url?: string | null }) => [c.id, imagemDa(c)]));
 
   let enviados = 0;
   for (const item of fila ?? []) {
@@ -291,7 +346,9 @@ async function robo(segredo: string) {
     }
     try {
       const linha = linhaDe.get(item.campanha_id);
-      const waMsgId = (await enviarModelo(item.telefone, item.modelo_nome, item.texto, item, await contaDaLinha(linha))).id;
+      const waMsgId = (await enviarModelo(
+        item.telefone, item.modelo_nome, item.texto, item, await contaDaLinha(linha), imagemDe.get(item.campanha_id) ?? null,
+      )).id;
       await admin.from("crm_campanha_envios").update({
         status: "enviado", wa_msg_id: waMsgId ?? null, enviado_em: new Date().toISOString(), erro: null,
       }).eq("id", item.envio_id);
@@ -351,12 +408,15 @@ async function painel(req: Request) {
     if (c.status !== "rascunho") return json({ error: "Só dá para mandar para aprovação enquanto é rascunho." }, 409);
     const problema = problemasDoTexto(c.texto);
     if (problema) return json({ error: problema }, 400);
+    if (String(c.imagem_url ?? "").trim() && !imagemDa(c)) {
+      return json({ error: "O endereço da imagem precisa começar com https:// e não ter espaço." }, 400);
+    }
 
     // Nome único a cada envio: se a Meta recusar, a pessoa corrige o texto e
     // manda de novo com outro nome (a Meta não deixa reaproveitar o nome).
     const nome = `kong_${String(c.id).replace(/-/g, "").slice(0, 8)}_${Date.now().toString(36)}`;
     try {
-      const status = await criarModelo(nome, c.texto, c.botao_cardapio, await contaDaLinha(c.linha));
+      const status = await criarModelo(nome, c.texto, c.botao_cardapio, await contaDaLinha(c.linha), imagemDa(c));
       await admin.from("crm_campanhas").update({ modelo_nome: nome, modelo_status: status, modelo_motivo: null }).eq("id", c.id);
       return json({ ok: true, modelo_status: status });
     } catch (e) {
@@ -382,7 +442,7 @@ async function painel(req: Request) {
     if (!numero) return json({ error: NUMERO_ESTRANHO }, 400);
     try {
       const env = await enviarModelo(numero, c.modelo_nome, c.texto, { nome: corpo.nome ?? "Teste", favorito: "Orangotango" },
-        await contaDaLinha(c.linha));
+        await contaDaLinha(c.linha), imagemDa(c));
       // Guarda o teste: o aviso de "entregue" ou "falhou" chega depois, pelo
       // webhook, e a tela mostra o resultado de verdade (migração 130).
       await admin.from("crm_campanhas").update({
