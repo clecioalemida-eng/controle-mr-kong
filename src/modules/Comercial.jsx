@@ -20,6 +20,7 @@ import { VendaDosItens, desmontarItens } from "./ComercialItens";
 import ComercialDiaItens from "./ComercialDiaItens";
 // Aba Mês: o que saiu no mês, e a linha do tempo de trimestre, semestre e ano
 import ComercialPeriodo from "./ComercialPeriodo";
+import ComercialAnoAno from "./ComercialAnoAno";
 
 // ---------------------------------------------------------------------------
 // Módulo Comercial — Relatório do dia
@@ -944,8 +945,11 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
           vendasSemAcesso ? (
             <div style={avisoBloqueio}><AlertTriangle size={16} /> Seu cargo não vê as vendas.</div>
           ) : (
-            <PainelComercial dia={dia} mesTotal={carregandoVendas || !vendas ? null : vendas.mes_total}
-              onPrevisao={setPrevisaoMes} />
+            <>
+              <ComercialAnoAno />
+              <PainelComercial dia={dia} mesTotal={carregandoVendas || !vendas ? null : vendas.mes_total}
+                onPrevisao={setPrevisaoMes} />
+            </>
           )
         )}
 
