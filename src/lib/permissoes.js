@@ -35,6 +35,17 @@ export const CATALOGO = [
     ],
   },
   {
+    // Ponto facial (migração 290). A conta que fica aberta no tablet só
+    // tem "Bater ponto": quem mexer nela não alcança mais nada do painel.
+    chave: "ponto",
+    nome: "Ponto",
+    filhos: [
+      { chave: "ponto.bater",     nome: "Bater ponto (tablet)" },
+      { chave: "ponto.registros", nome: "Registros e correções" },
+      { chave: "ponto.rostos",    nome: "Rostos e PIN",          sensivel: true },
+    ],
+  },
+  {
     chave: "financeiro",
     nome: "Financeiro",
     filhos: [

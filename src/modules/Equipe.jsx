@@ -2009,6 +2009,24 @@ function QuadroJornada({ pessoa, dia, part, ajustes, cal = {}, pontoSemana }) {
     </div>
   );
 }
+// O que a pessoa bateu no módulo Ponto, embaixo dos horários. Avisa quando
+// falta batida e quando o horário da escala foi mudado e não bate mais.
+function LinhaBatidas({ ponto, part }) {
+  if (!ponto || !ponto.entrada) return null;
+  const falta = ponto.trabalhado_min == null;
+  const diferente = !falta && (part.entrada !== ponto.entrada || part.saida !== ponto.saida
+    || (parseInt(part.intervalo) || 0) !== (ponto.intervalo_min || 0));
+  return (
+    <div style={{ marginTop: 8, borderRadius: 8, padding: "7px 9px", fontSize: 12, lineHeight: 1.5,
+      background: falta || diferente ? "#FFF3D6" : "#EAF1F8", color: falta || diferente ? "#7A4B00" : "#123F6E" }}>
+      Ponto: entrada <b>{ponto.entrada}</b>
+      {ponto.saida_intervalo && <> · intervalo <b>{ponto.saida_intervalo}–{ponto.volta || "sem volta"}</b></>}
+      {" · "}saída <b>{ponto.saida || "não bateu"}</b>
+      {falta && <><br /><b>Ponto incompleto</b>: corrija em Ponto › Registros ou informe a saída aqui antes de calcular.</>}
+      {diferente && <><br />O horário acima está <b>diferente do ponto</b>.</>}
+    </div>
+  );
+}
 function PremiacaoDoDia({ isAdmin }) {
   // Contador que faz o painel "Corrigir no CardápioWeb" recarregar quando
   // uma dívida nova nasce, sem precisar recarregar a tela inteira.
@@ -2046,6 +2064,8 @@ function PremiacaoDoDia({ isAdmin }) {
   const [jornadaAjustes, setJornadaAjustes] = useState({});
   const [jornadaCal, setJornadaCal] = useState({});
   const [pontoSemana, setPontoSemana] = useState({});
+  // O que a equipe bateu no módulo Ponto neste dia. pessoa_id -> batidas.
+  const [batidas, setBatidas] = useState({});
   const fiado = useFiadoEquipe(pessoas, isAdmin);
   const [pagamentoDoDia, setPagamentoDoDia] = useState(null);
   const [nomeDeQuemImprime, setNomeDeQuemImprime] = useState("");
@@ -2077,6 +2097,10 @@ function PremiacaoDoDia({ isAdmin }) {
       setJornadaAjustes(mapaAjustes);
       setJornadaCal(mapaCal);
       setPontoSemana(Object.fromEntries((presSemana || []).map((x) => [`${x.pessoa_id}|${x.dia}`, x])));
+      // Sem a migração 290 a função não existe: segue sem o ponto.
+      const { data: pontoDoDia } = await supabase.rpc("ponto_do_dia", { p_dia: dia });
+      const mapaBatidas = Object.fromEntries((pontoDoDia || []).map((x) => [x.pessoa_id, x]));
+      setBatidas(mapaBatidas);
       const { data: usuario } = await supabase.auth.getUser();
       if (usuario?.user?.id) {
         const { data: meuPerfil } = await supabase
@@ -2133,6 +2157,13 @@ function PremiacaoDoDia({ isAdmin }) {
           intervalo: intervaloPrev,
           papel: prevDia?.papel_no_dia || null,
         };
+      });
+      // Bateu a entrada mas ainda não fechou o ponto: entra marcado, com a
+      // entrada real e SEM saída. Se abrisse com o turno padrão (17h às
+      // 02h), a pessoa receberia horas que ninguém registrou.
+      Object.values(mapaBatidas).forEach((x) => {
+        if (!mapaPart[x.pessoa_id] || !x.entrada || x.trabalhado_min != null) return;
+        mapaPart[x.pessoa_id] = { ...mapaPart[x.pessoa_id], incluido: true, horas: 0, entrada: x.entrada, saida: "", intervalo: x.intervalo_min || 0 };
       });
       (presencasData || []).forEach((pr) => {
         mapaPart[pr.pessoa_id] = {
@@ -2416,6 +2447,13 @@ function PremiacaoDoDia({ isAdmin }) {
   const salvarPremiacao = async () => {
     if (selecionados.length === 0) { setErro("Marque quem trabalhou hoje."); return; }
     if (isAdmin && taxaNum <= 0) { setErro("Informe a taxa de serviço do dia."); return; }
+    // Ponto aberto fecharia a noite com zero hora — e zero hora escapa da
+    // regra das 8h e paga a comissão cheia.
+    const semSaida = selecionados.filter((p) => batidas[p.id]?.entrada && batidas[p.id].trabalhado_min == null && !(participacao[p.id]?.horas > 0));
+    if (semSaida.length > 0) {
+      setErro(`Falta fechar o ponto de: ${semSaida.map((p) => p.nome).join(", ")}. Informe a saída antes de calcular.`);
+      return;
+    }
     // A gerente é paga por percentual do faturamento da noite. Salvar sem
     // esse número grava zero pra ela em silêncio — foi exatamente o que
     // aconteceu no dia 25/08, quando a função do dia era Gerente e o
@@ -2784,6 +2822,7 @@ function PremiacaoDoDia({ isAdmin }) {
                           Falta {part.entrada ? "a saída" : "a entrada"} pra calcular — enquanto isso vale a hora digitada.
                         </div>
                       )}
+                      <LinhaBatidas ponto={batidas[p.id]} part={part} />
                       {jornadaAtiva(p) && dia >= INICIO_JORNADA_NA_ESCALA && (
                         <QuadroJornada pessoa={p} dia={dia} part={part} ajustes={jornadaAjustes} cal={jornadaCal} pontoSemana={pontoSemana} />
                       )}
