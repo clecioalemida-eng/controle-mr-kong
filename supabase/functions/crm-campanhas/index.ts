@@ -336,8 +336,13 @@ async function robo(segredo: string) {
   const linhaDe = new Map((donas ?? []).map((c: { id: string; linha: string }) => [c.id, c.linha]));
   const imagemDe = new Map((donas ?? []).map((c: { id: string; imagem_url?: string | null }) => [c.id, imagemDa(c)]));
 
+  // O lote é o que venceu neste minuto (crm_config.campanha_por_minuto é o
+  // teto). O banco espera esta função por 55 s: o lote tem que caber em uns 40.
+  const inicio = Date.now();
+  const lote = fila ?? [];
   let enviados = 0;
-  for (const item of fila ?? []) {
+  for (let i = 0; i < lote.length; i++) {
+    const item = lote[i];
     // o cliente pode ter mandado SAIR depois do agendamento
     if (!item.aceita) {
       await admin.from("crm_campanha_envios").update({ status: "pulado", erro: "cliente não aceita mais mensagens" })
@@ -359,8 +364,13 @@ async function robo(segredo: string) {
         status: "falhou", erro: String((e as Error)?.message || e).slice(0, 300), enviado_em: new Date().toISOString(),
       }).eq("id", item.envio_id);
     }
-    // espalha dentro do minuto: não sai tudo no mesmo segundo
-    await new Promise((r) => setTimeout(r, 8000 + Math.random() * 7000));
+    // espalha dentro do minuto: não sai tudo no mesmo segundo. Lote pequeno
+    // espera de 8 a 15 s; lote maior divide o tempo que sobra entre quem falta.
+    const faltam = lote.length - 1 - i;
+    if (faltam > 0) {
+      const sobra = Math.max(0, 40000 - (Date.now() - inicio));
+      await new Promise((r) => setTimeout(r, Math.min(8000 + Math.random() * 7000, sobra / faltam)));
+    }
   }
 
   await admin.rpc("crm_campanha_fechar");
