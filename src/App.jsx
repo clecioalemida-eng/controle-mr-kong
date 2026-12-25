@@ -120,6 +120,9 @@ export default function App() {
   const [totalPendentes, setTotalPendentes] = useState(0);
   // Dias de previsão de escala enviados pela gerente, esperando aprovação.
   const [previsoesPendentes, setPrevisoesPendentes] = useState(0);
+  // Batidas por PIN esperando conferência. O banco só responde para o
+  // administrativo (Clécio e Cristiane); para os outros vem vazio.
+  const [pontosConferir, setPontosConferir] = useState(0);
   // ---- sessão -------------------------------------------------------------
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -181,6 +184,7 @@ export default function App() {
     setCarregandoModulos(false);
   }, [perfil]);
   const carregarPendentes = useCallback(async () => {
+    supabase.rpc("ponto_a_conferir").then(({ data }) => setPontosConferir(data || 0));
     if (!perfil?.is_admin) return;
     const { count } = await supabase
       .from("perfis")
@@ -200,6 +204,8 @@ export default function App() {
       carregarPendentes();
     }
   }, [perfil, carregarModulos, carregarPendentes]);
+  // Voltou para o início: atualiza os avisos (a conferência pode ter andado).
+  useEffect(() => { if (tela === "home" && perfil?.status === "aprovado") carregarPendentes(); }, [tela, perfil, carregarPendentes]);
   // Mantém a URL alinhada com a tela. Em login/aguardando a rota é limpa,
   // pra ninguém guardar um link que só funciona deslogado.
   useEffect(() => {
@@ -271,6 +277,8 @@ export default function App() {
       carregando={carregandoModulos}
       totalPendentes={totalPendentes}
       previsoesPendentes={previsoesPendentes}
+      pontosConferir={pontosConferir}
+      onAbrirConferencia={() => { setSub("conferencia"); setSub2(null); setTela("ponto"); }}
       onAbrirPrevisao={() => { setSub("previsao"); setSub2(null); setTela("gente"); }}
       onAbrirModulo={(chave) => { setSub(null); setSub2(null); setTela(chave); }}
       onAbrirPermissoes={(aba) => { setAbaPermissoes(aba || "cargos"); setTela("permissoes"); }}
@@ -622,7 +630,7 @@ function useAniversariantesHoje(veCrm) {
 // ---------------------------------------------------------------------------
 // Início: grid de cards
 // ---------------------------------------------------------------------------
-function TelaInicio({ perfil, permissoes, modulos, carregando, totalPendentes, previsoesPendentes = 0, onAbrirPrevisao, onAbrirModulo, onAbrirPermissoes, onSair }) {
+function TelaInicio({ perfil, permissoes, modulos, carregando, totalPendentes, previsoesPendentes = 0, onAbrirPrevisao, pontosConferir = 0, onAbrirConferencia, onAbrirModulo, onAbrirPermissoes, onSair }) {
   // Dashboard e Gente e Gestão agora são módulos de verdade, com linha na
   // tabela `modulos` — entram pela lista como qualquer outro card.
   const nadaParaMostrar = modulos.length === 0 && !perfil?.is_admin;
@@ -668,6 +676,18 @@ function TelaInicio({ perfil, permissoes, modulos, carregando, totalPendentes, p
             <span style={{ flex: 1, fontSize: 13.5 }}>
               <b>Previsão de escala aguardando sua aprovação</b>
               <span style={{ display: "block", fontSize: 12, color: "#8A8778" }}>{previsoesPendentes} dia(s) enviados pela gerente — toque para ver</span>
+            </span>
+          </button>
+        )}
+        {pontosConferir > 0 && (
+          <button onClick={onAbrirConferencia} style={{
+            ...cardStyle, width: "100%", textAlign: "left", cursor: "pointer", marginBottom: 14,
+            border: `2px solid ${KONG.vermelho}`, display: "flex", alignItems: "center", gap: 10, font: "inherit",
+          }}>
+            <Clock size={18} color={KONG.vermelho} />
+            <span style={{ flex: 1, fontSize: 13.5 }}>
+              <b>Ponto batido com PIN: {pontosConferir} para conferir</b>
+              <span style={{ display: "block", fontSize: 12, color: "#6E6A5C" }}>Veja na foto se foi a própria pessoa</span>
             </span>
           </button>
         )}

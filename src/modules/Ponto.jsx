@@ -1,17 +1,20 @@
 // ===== src/modules/Ponto.jsx =====
 //
-// Módulo Ponto: a porta de entrada e as três abas.
+// Módulo Ponto: a porta de entrada e as abas.
 //   Bater ponto      → a tela do tablet (rosto ou PIN)
 //   Registros        → o dia de cada um, correção e conferência de foto
+//   Conferência      → quem usou o PIN e se era a pessoa
 //   Rostos e PIN     → cadastro da equipe
 //
 // Quem só tem "Bater ponto" (a conta do tablet) cai direto na câmera, em
 // tela cheia e sem abas.
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { ChevronLeft } from "lucide-react";
+import { supabase } from "../lib/supabaseClient";
 import { podeVer, podeEditar } from "../lib/permissoes";
 import PontoBater from "./PontoBater";
 import PontoRegistros from "./PontoRegistros";
+import PontoConferencia from "./PontoConferencia";
 import PontoRostos from "./PontoRostos";
 
 const ABAS = [
@@ -21,13 +24,27 @@ const ABAS = [
 ];
 
 export default function Ponto({ permissoes, abaInicial, onAba, onVoltar, onAbrirTela }) {
-  const abas = ABAS.filter((a) => podeVer(permissoes, a.perm));
+  // Conferência não é por cargo: só quem está na lista do administrativo
+  // (Clécio e Cristiane) recebe o número. Para os outros vem vazio e a aba
+  // nem aparece.
+  const [aConferir, setAConferir] = useState(null);
+  const base = ABAS.filter((a) => podeVer(permissoes, a.perm));
+  const abas = aConferir == null ? base : [...base.filter((a) => a.chave !== "rostos"),
+    { chave: "conferencia", label: "Conferência" }, ...base.filter((a) => a.chave === "rostos")];
   const soBater = abas.length === 1 && abas[0].chave === "bater";
   const [aba, setAbaInterna] = useState(() => {
     if (abas.some((a) => a.chave === abaInicial)) return abaInicial;
+    if (abaInicial === "conferencia" && !soBater) return "conferencia";
     return soBater ? "bater" : (abas.find((a) => a.chave !== "bater") || abas[0])?.chave;
   });
   const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a, null); };
+
+  const contar = useCallback(async () => {
+    if (soBater) return;
+    const { data, error } = await supabase.rpc("ponto_a_conferir");
+    setAConferir(error ? null : data);
+  }, [soBater]);
+  useEffect(() => { contar(); }, [contar, aba]);
 
   if (aba === "bater" && abas.some((a) => a.chave === "bater")) {
     return <PontoBater onSair={soBater ? onVoltar : () => setAba(abas.find((a) => a.chave !== "bater").chave)} />;
@@ -44,12 +61,14 @@ export default function Ponto({ permissoes, abaInicial, onAba, onVoltar, onAbrir
           {abas.map((a) => (
             <button key={a.chave} onClick={() => setAba(a.chave)}
               style={{ ...botaoAba, ...(aba === a.chave ? { background: "#C72B2E", borderColor: "#C72B2E", color: "#FFFFFF" } : {}) }}>
-              {a.label}
+              {a.label}{a.chave === "conferencia" && aConferir > 0 ? ` (${aConferir})` : ""}
             </button>
           ))}
         </div>
         {aba === "registros" && <PontoRegistros editar={podeEditar(permissoes, "ponto.registros")}
-          onAbrirEscala={podeVer(permissoes, "gente.escala") ? () => onAbrirTela("gente", "premiacao") : null} />}
+          onAbrirEscala={podeVer(permissoes, "gente.escala") ? () => onAbrirTela("gente", "premiacao") : null}
+          onConferir={aConferir == null ? null : () => setAba("conferencia")} />}
+        {aba === "conferencia" && <PontoConferencia onMudou={contar} />}
         {aba === "rostos" && <PontoRostos editar={podeEditar(permissoes, "ponto.rostos")} />}
       </div>
     </div>

@@ -10,7 +10,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ChevronLeft, Check } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
-import { prepararRosto, lerRosto, abrirCamera, tirarFoto, guardarFoto } from "../lib/rosto";
+import { prepararRosto, lerRosto, abrirCamera, tirarFoto, guardarFoto, flagrarPin } from "../lib/rosto";
 
 const NOMES = { entrada: "Entrada", saida_intervalo: "Saída para o intervalo", volta: "Volta do intervalo", saida: "Saída" };
 const ORDEM = ["entrada", "saida_intervalo", "volta", "saida"];
@@ -40,14 +40,14 @@ export default function PontoBater({ onSair }) {
   const [pin, setPin] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [agora, setAgora] = useState(new Date());
-  const prova = useRef({ descritor: null, pin: null, foto: null }); // o que comprova quem é
+  const prova = useRef({ descritor: null, pin: null, foto: null, visto: null }); // o que comprova quem é
   const esperarSair = useRef(0); // depois de uma batida, não relê o mesmo rosto na hora
   const [tentativa, setTentativa] = useState(0);
 
   useEffect(() => { const t = setInterval(() => setAgora(new Date()), 1000); return () => clearInterval(t); }, []);
 
   const recomecar = useCallback(() => {
-    prova.current = { descritor: null, pin: null, foto: null };
+    prova.current = { descritor: null, pin: null, foto: null, visto: null };
     esperarSair.current = Date.now() + 8000;
     setPessoa(null); setResultado(null); setPin(""); setAviso(""); setOcupado(false);
     irPara("camera");
@@ -135,13 +135,15 @@ export default function PontoBater({ onSair }) {
     setPin(novo);
     if (novo.length < 4) return;
     setOcupado(true);
-    const foto = await tirarFoto(video.current);
-    const { data, error } = await supabase.rpc("ponto_identificar", { p_pin: novo });
+    // A câmera olha quem digitou; o banco compara com o dono do PIN.
+    const [flagra, { data, error }] = await Promise.all([
+      flagrarPin(video.current), supabase.rpc("ponto_identificar", { p_pin: novo }),
+    ]);
     setOcupado(false); setPin("");
     if (passoRef.current !== "pin") return;
     if (error) { setAviso("Sem conexão com o painel. Tente de novo."); return; }
     if (!data.ok) { setAviso(MOTIVOS[data.motivo] || MOTIVOS.pin_errado); return; }
-    prova.current = { descritor: null, pin: novo, foto };
+    prova.current = { ...flagra, pin: novo };
     setPessoa(data); irPara("confirma");
   };
 
@@ -151,7 +153,7 @@ export default function PontoBater({ onSair }) {
     const foto = await guardarFoto(prova.current.foto);
     const { data, error } = await supabase.rpc("ponto_registrar", {
       p_pessoa: pessoa.pessoa_id, p_tipo: tipo, p_foto: foto,
-      p_descritor: prova.current.descritor, p_pin: prova.current.pin,
+      p_descritor: prova.current.descritor, p_pin: prova.current.pin, p_visto: prova.current.visto,
     });
     setOcupado(false);
     if (error) { setAviso("Não consegui registrar. Confira a internet e toque de novo."); return; }
@@ -181,7 +183,7 @@ export default function PontoBater({ onSair }) {
           <video ref={video} playsInline muted autoPlay />
         </div>
         <div className="ponto-dica" aria-live="polite">
-          {erro ? "Câmera indisponível" : passo === "camera" ? dica : passo === "pin" ? "A câmera tira uma foto" : passo === "confirma" ? (prova.current.pin ? "PIN conferido" : "Rosto reconhecido") : "Batida registrada"}
+          {erro ? "Câmera indisponível" : passo === "camera" ? dica : passo === "pin" ? "Olhe para a câmera" : passo === "confirma" ? (prova.current.pin ? "PIN conferido" : "Rosto reconhecido") : "Batida registrada"}
         </div>
       </div>
 

@@ -2012,17 +2012,17 @@ function QuadroJornada({ pessoa, dia, part, ajustes, cal = {}, pontoSemana }) {
 // O que a pessoa bateu no módulo Ponto, embaixo dos horários. Avisa quando
 // falta batida e quando o horário da escala foi mudado e não bate mais.
 function LinhaBatidas({ ponto, part }) {
-  if (!ponto || !ponto.entrada) return null;
+  if (!ponto) return null;
   const falta = ponto.trabalhado_min == null;
   const diferente = !falta && (part.entrada !== ponto.entrada || part.saida !== ponto.saida
     || (parseInt(part.intervalo) || 0) !== (ponto.intervalo_min || 0));
   return (
     <div style={{ marginTop: 8, borderRadius: 8, padding: "7px 9px", fontSize: 12, lineHeight: 1.5,
       background: falta || diferente ? "#FFF3D6" : "#EAF1F8", color: falta || diferente ? "#7A4B00" : "#123F6E" }}>
-      Ponto: entrada <b>{ponto.entrada}</b>
-      {ponto.saida_intervalo && <> · intervalo <b>{ponto.saida_intervalo}–{ponto.volta || "sem volta"}</b></>}
+      Ponto: entrada <b>{ponto.entrada || "sem batida"}</b>
+      {(ponto.saida_intervalo || ponto.volta) && <> · intervalo <b>{ponto.saida_intervalo || "sem saída"}–{ponto.volta || "sem volta"}</b></>}
       {" · "}saída <b>{ponto.saida || "não bateu"}</b>
-      {falta && <><br /><b>Ponto incompleto</b>: corrija em Ponto › Registros ou informe a saída aqui antes de calcular.</>}
+      {falta && <><br /><b>Ponto incompleto</b>: corrija em Ponto › Registros ou complete os horários aqui antes de calcular.</>}
       {diferente && <><br />O horário acima está <b>diferente do ponto</b>.</>}
     </div>
   );
@@ -2162,8 +2162,8 @@ function PremiacaoDoDia({ isAdmin }) {
       // entrada real e SEM saída. Se abrisse com o turno padrão (17h às
       // 02h), a pessoa receberia horas que ninguém registrou.
       Object.values(mapaBatidas).forEach((x) => {
-        if (!mapaPart[x.pessoa_id] || !x.entrada || x.trabalhado_min != null) return;
-        mapaPart[x.pessoa_id] = { ...mapaPart[x.pessoa_id], incluido: true, horas: 0, entrada: x.entrada, saida: "", intervalo: x.intervalo_min || 0 };
+        if (!mapaPart[x.pessoa_id] || x.trabalhado_min != null) return;
+        mapaPart[x.pessoa_id] = { ...mapaPart[x.pessoa_id], incluido: (x.batidas || []).length > 0, horas: 0, entrada: x.entrada || "", saida: "", intervalo: x.intervalo_min || 0 };
       });
       (presencasData || []).forEach((pr) => {
         mapaPart[pr.pessoa_id] = {
@@ -2449,9 +2449,9 @@ function PremiacaoDoDia({ isAdmin }) {
     if (isAdmin && taxaNum <= 0) { setErro("Informe a taxa de serviço do dia."); return; }
     // Ponto aberto fecharia a noite com zero hora — e zero hora escapa da
     // regra das 8h e paga a comissão cheia.
-    const semSaida = selecionados.filter((p) => batidas[p.id]?.entrada && batidas[p.id].trabalhado_min == null && !(participacao[p.id]?.horas > 0));
+    const semSaida = selecionados.filter((p) => batidas[p.id] && batidas[p.id].trabalhado_min == null && !(participacao[p.id]?.horas > 0));
     if (semSaida.length > 0) {
-      setErro(`Falta fechar o ponto de: ${semSaida.map((p) => p.nome).join(", ")}. Informe a saída antes de calcular.`);
+      setErro(`Falta fechar o ponto de: ${semSaida.map((p) => p.nome).join(", ")}. Complete os horários antes de calcular.`);
       return;
     }
     // A gerente é paga por percentual do faturamento da noite. Salvar sem

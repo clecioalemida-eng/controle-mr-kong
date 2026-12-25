@@ -20,7 +20,7 @@ const hhmm = (m) => (m == null ? "—" : `${Math.floor(m / 60)}h${p2(m % 60)}`);
 function noiteDeHoje() { const d = new Date(); d.setHours(d.getHours() - 5); return iso(d); }
 function andar(dia, n) { const [a, m, d] = dia.split("-").map(Number); return iso(new Date(a, m - 1, d + n)); }
 
-export default function PontoRegistros({ editar, onAbrirEscala }) {
+export default function PontoRegistros({ editar, onAbrirEscala, onConferir }) {
   const [dia, setDia] = useState(noiteDeHoje());
   const [linhas, setLinhas] = useState([]);
   const [equipe, setEquipe] = useState([]);
@@ -152,14 +152,14 @@ export default function PontoRegistros({ editar, onAbrirEscala }) {
                     {falta && <b style={{ color: "#7A4B00" }}>Falta batida: as horas só entram na Escala do dia depois de corrigir. </b>}
                     {l.batidas.some((b) => !b.foto && b.metodo !== "manual") && <>Tem batida sem foto. </>}
                   </div>
-                  {pins.length > 0 && <div style={{ fontSize: 13, color: "#7A4B00", fontWeight: 700, marginTop: 4 }}>Bateu com PIN: {pins.map((b) => NOME[b.tipo].toLowerCase()).join(", ")}. Abra a foto e confira.</div>}
+                  {onConferir && pins.length > 0 && <div style={{ fontSize: 13, color: "#7A4B00", fontWeight: 700, marginTop: 4 }}>Bateu com PIN: {pins.map((b) => NOME[b.tipo].toLowerCase()).join(", ")}. <button onClick={onConferir} style={{ ...linkFoto, display: "inline", padding: "6px 0" }}>Conferir agora</button></div>}
                   {l.correcoes.map((c, i) => (
                     <div key={i} style={{ fontSize: 12, color: "#6E6A5C", marginTop: 4 }}>
                       {NOME[c.tipo]}: {c.antes || "sem batida"} → {c.depois || "apagada"} · {c.motivo} · {c.por || "?"}, {c.em}
                     </div>
                   ))}
                   {editar && !l.fechado && corrigindo?.pessoa_id !== l.pessoa_id && (
-                    <button onClick={() => { setErro(""); const t = l.proxima || "entrada"; setCorrigindo({ pessoa_id: l.pessoa_id, tipo: t, hora: l[t] || "", motivo: "" }); }}
+                    <button onClick={() => { setErro(""); const t = (l.trabalhado_min == null && (["entrada", "saida"].find((k) => !l[k]) || (l.saida_intervalo ? "volta" : "saida_intervalo"))) || "entrada"; setCorrigindo({ pessoa_id: l.pessoa_id, tipo: t, hora: l[t] || "", motivo: "" }); }}
                       style={{ ...botao, marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6 }}><Pencil size={14} /> Corrigir horário</button>
                   )}
                   {corrigindo && !corrigindo.avulsa && corrigindo.pessoa_id === l.pessoa_id && formulario}
@@ -180,7 +180,7 @@ export default function PontoRegistros({ editar, onAbrirEscala }) {
             <img src={foto.url} alt={`Foto da batida de ${foto.nome}`} style={{ width: "100%", borderRadius: 8, display: "block" }} />
             <div style={{ margin: "10px 0", fontSize: 14 }}><b>{foto.nome}</b> · {NOME[foto.batida.tipo]} às {foto.batida.hora} · {foto.batida.metodo === "pin" ? "PIN" : foto.batida.metodo === "manual" ? "corrigida" : "rosto"}</div>
             <div style={{ display: "flex", gap: 8 }}>
-              {editar && foto.batida.metodo === "pin" && !foto.batida.conferida && <button onClick={() => conferir(foto.batida)} style={botaoEscuro}>É essa pessoa</button>}
+              {onConferir && foto.batida.metodo === "pin" && !foto.batida.conferida && <button onClick={() => conferir(foto.batida)} style={botaoEscuro}>É essa pessoa</button>}
               <button onClick={() => setFoto(null)} style={botao}>Fechar</button>
             </div>
           </div>

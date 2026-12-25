@@ -59,7 +59,7 @@ export async function lerRosto(video) {
     .sort((x, y) => y.area - x.area);
   if (ordem[1] && ordem[1].area > ordem[0].area * 0.6) return { situacao: "varios" };
   const caixa = ordem[0].a.detection.box;
-  if (caixa.height < video.videoHeight * 0.28) return { situacao: "longe" };
+  if (caixa.height < video.videoHeight * 0.28) return { situacao: "longe", descritor: Array.from(ordem[0].a.descriptor) };
   return { situacao: "ok", descritor: Array.from(ordem[0].a.descriptor) };
 }
 
@@ -99,4 +99,22 @@ export async function guardarFoto(blob) {
   const caminho = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.jpg`;
   const { error } = await supabase.storage.from("ponto-fotos").upload(caminho, blob, { contentType: "image/jpeg" });
   return error ? null : caminho;
+}
+
+// Na batida por PIN: tira a foto e lê quem está na frente, no mesmo
+// instante. Tenta até 3 vezes, porque a pessoa está olhando para o teclado.
+// Nunca trava a batida: se algo falhar, vai o que tiver.
+export async function flagrarPin(video) {
+  let foto = null, visto = "sem_camera";
+  for (let i = 0; i < 3; i++) {
+    try {
+      if (!video?.videoWidth || !video.srcObject?.active) break;
+      foto = await tirarFoto(video);
+      const r = await Promise.race([lerRosto(video), new Promise((_, no) => setTimeout(() => no(new Error("demorou")), 6000))]);
+      if (r.descritor) return { foto, descritor: r.descritor, visto: null };
+      visto = r.situacao;
+    } catch { if (foto) visto = "sem_rosto"; break; }
+    await new Promise((ok) => setTimeout(ok, 300));
+  }
+  return { foto, descritor: null, visto };
 }
