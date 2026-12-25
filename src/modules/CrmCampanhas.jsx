@@ -571,9 +571,9 @@ function Editor({ inicial, editar, onVoltar, onSalvo }) {
           <label style={miniRotulo}>Até<input type="time" value={c.hora_fim} onChange={(e) => setC({ ...c, hora_fim: e.target.value })} style={inputStyle} disabled={!editar} /></label>
         </div>
         <div style={{ fontSize: 12, color: "#8A8778", marginTop: 8 }}>
-          As mensagens saem espalhadas nesse horário, em ordem aleatória, no máximo 3 por minuto somando todas as
-          campanhas (e 1.000 por dia). A 3 por minuto saem 180 por hora: para caber 1.000 no mesmo dia, o horário
-          precisa ter pelo menos 5 horas e meia. O que não couber sai no dia seguinte, no mesmo horário.
+          As mensagens saem espalhadas nesse horário, em ordem aleatória, no máximo 15 por minuto somando todas as
+          campanhas (e 1.000 por dia). A 15 por minuto saem 900 por hora: para caber 1.000 no mesmo dia, o horário
+          precisa ter pelo menos 1 hora e 10. O que não couber sai no dia seguinte, no mesmo horário.
         </div>
       </div>
 
