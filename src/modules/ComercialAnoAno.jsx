@@ -43,6 +43,29 @@ function formatar(chave, v) {
   if (chave === "ped") return Math.round(v).toLocaleString("pt-BR");
   return brl(v);
 }
+// Rótulo curto para ir dentro da coluna (texto de pé).
+function rotuloColuna(chave, v) {
+  if (v === null || v === undefined || !isFinite(v)) return "";
+  if (chave === "fat") return v >= 1000 ? `R$ ${Math.round(v / 1000).toLocaleString("pt-BR")} mil` : brl(v);
+  if (chave === "ped") return Math.round(v).toLocaleString("pt-BR");
+  return brl(v);
+}
+// Texto de pé numa coluna: dentro dela quando cabe, logo acima quando não.
+function ValorNaColuna({ x, largura, base, altura, texto, corDentro, corFora }) {
+  if (!texto) return null;
+  const tamanho = 11;
+  const comprimento = texto.length * tamanho * 0.58 + 8;
+  const cabe = altura >= comprimento;
+  const cx = x + largura / 2;
+  const y = cabe ? base - 6 : base - altura - 4;
+  return (
+    <text x={cx} y={y} transform={`rotate(-90 ${cx} ${y})`} textAnchor="start" dominantBaseline="central"
+      fontSize={tamanho} fontWeight="700" fill={cabe ? corDentro : corFora} style={{ pointerEvents: "none" }}>
+      {texto}
+    </text>
+  );
+}
+
 function diaBr(iso) {
   if (!iso) return "";
   const [, m, d] = iso.split("-");
@@ -267,6 +290,14 @@ export default function ComercialAnoAno() {
                       fill={p.meioAt ? "url(#riscoAnoAno)" : COR_ATUAL} opacity={p.aberto ? 0.85 : 1}>
                       <title>{`${p.nome}/${ano}: ${formatar(medida, va)}${rotulo ? ` (${rotulo})` : ""}`}</title>
                     </rect>
+                  )}
+                  {vp !== null && (
+                    <ValorNaColuna x={cx - bw - 2} largura={bw} base={base} altura={hP}
+                      texto={rotuloColuna(medida, vp)} corDentro="#4A463C" corFora="#6B6558" />
+                  )}
+                  {va !== null && (
+                    <ValorNaColuna x={cx + 2} largura={bw} base={base} altura={hA}
+                      texto={rotuloColuna(medida, va)} corDentro="#FFFFFF" corFora={COR_ATUAL} />
                   )}
                   {d !== null && (
                     <text x={cx} y={base - Math.max(hA, hP) - 6} textAnchor="middle" fontSize="11.5" fontWeight="800"
