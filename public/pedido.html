@@ -28,6 +28,10 @@
   input, select { font: inherit; font-size: 16px; width: 100%; padding: 9px 10px; border: 1px solid #DCD4BF;
                   border-radius: 8px; background: #fff; color: #22231F; }
   input:focus, select:focus { outline: 2px solid #8A6A0F55; border-color: #8A6A0F; }
+  /* no iPhone o campo de data ignora a largura e passava da borda do cartão */
+  input[type="date"] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; min-height: 42px; text-align: left; }
+  input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+  .card > div, .card > div > div { min-width: 0; }
   .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .g4 { display: grid; grid-template-columns: 1fr 74px 1fr 1fr; gap: 6px; align-items: end; }
   .mini { font-size: 11px; color: #8A8778; margin-bottom: 3px; }
@@ -73,6 +77,23 @@
   .contador input { width: 56px; border: none; border-radius: 0; text-align: center; font-size: 18px; font-weight: 800; padding: 6px 2px; }
   .caixa .res { font-size: 14px; margin-top: 8px; }
   .caixa .res b { font-size: 15.5px; }
+  /* "Como veio?" e troca de unidade (27/12/2026) */
+  .perguntaPreco { margin-top: 9px; background: #FFF8E6; border: 1px solid #F0D58C; border-radius: 10px; padding: 11px 12px; display: grid; gap: 8px; }
+  .perguntaPreco .tit { font-size: 14.5px; font-weight: 700; color: #6B5410; line-height: 1.4; }
+  .opc { width: 100%; text-align: left; font: inherit; font-size: 15px; background: #fff; border: 1px solid #DCD4BF; border-radius: 10px;
+         padding: 10px 12px; min-height: 44px; color: #22231F; cursor: pointer; line-height: 1.4; }
+  .opc.melhor { border: 2px solid #0F6E56; }
+  .opc small { color: #6F6C5F; font-size: 13px; }
+  .opc em { font-style: normal; font-size: 12px; color: #0F6E56; font-weight: 700; margin-left: 4px; }
+  .linhaQtd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14.5px; }
+  .linhaQtd input { width: 84px; min-height: 44px; }
+  .linhaQtd button { width: auto; text-align: center; font-weight: 700; }
+  .resposta { margin-top: 9px; background: #E9F5EF; border: 1px solid #B9DDCC; color: #0B4F3E; border-radius: 10px; padding: 11px 12px; font-size: 14px; line-height: 1.5; }
+  .resposta label { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-height: 32px; }
+  .resposta input[type="checkbox"] { width: 20px; height: 20px; padding: 0; flex: none; }
+  .mudar { margin-top: 9px; border: 1px solid #DCD4BF; border-radius: 10px; padding: 12px; display: grid; gap: 10px; background: #FBF9F3; }
+  .mudar select, .mudar input { min-height: 44px; }
+  .mudar .fecha { display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -167,11 +188,24 @@
   // liga a pergunta se o item ainda não está na unidade do insumo
   function prepararCaixa(it) {
     it.cx = null;
-    if (it.convertido || it.modo !== "estoque") return;
+    if (it.convertido || it.dec || it.modo !== "estoque") return;
     const ins = it.insumo_id ? insumoPorId(it.insumo_id) : null;
+    if (!ins) return;
+    // nota em g e cadastro em kg (ou ml e l): conta exata, já entra convertida.
+    // Se o preço bate melhor sem converter, a unidade foi lida errada: pergunta.
+    const fx = it.unidade !== ins.unidade ? fatorUnidade(it.unidade, ins.unidade) : null;
+    if (fx) {
+      const rf = Number(ins.preco_ref) || 0, pu = Number(it.preco_unitario) || 0;
+      if (!rf || !foraDoNormal(rf, pu / fx)) decidir(it, ins, fx, { lembrar: null });
+      return;
+    }
     const embs = ins && Array.isArray(ins.embalagens) ? ins.embalagens.filter((e) => Number(e.quantidade) > 0) : [];
     if (!embs.length) return;
     const ref = Number(ins.preco_ref) || 0, p = Number(it.preco_unitario) || 0;
+    // o nome da nota diz outro tamanho e o preço confirma ("C/12" num produto
+    // que só tem fardo de 24): quem pergunta é o "Como veio?", com o 12 na frente
+    const doNome = tamanhoPeloNome(it.nome_lido, ins.unidade);
+    if (doNome && ref > 0 && p > ref * ACIMA && !foraDoNormal(ref, p / doNome) && !embs.some((e) => Math.abs(e.quantidade / doNome - 1) < 0.02)) return;
     const prov = embalagemProvavel(embs, it.nome_lido, p, ref);
     const jaNaUnidade = it.unidade === ins.unidade && !(ref > 0 && p > ref * 2.5);
     if (!prov && jaNaUnidade) return; // já veio em kg a preço de kg
@@ -185,8 +219,9 @@
   }
   // trocou o produto ou o modo: volta ao que a nota leu e pergunta de novo
   function trocouProduto(it) {
+    if (it.dec) desfazer(it);
     if (it.cx) Object.assign(it, it.cx.antes);
-    it.cx = null; it.convertido = false;
+    it.cx = null; it.u = null; it.outra = ""; it.convertido = false;
     prepararCaixa(it);
   }
   function blocoCaixa(it, k) {
@@ -209,6 +244,254 @@
       ${compara}
       <button class="link" style="font-size:12.5px;font-weight:400;color:#8A8778" data-acao="semCaixa" data-k="${k}">não veio em ${esc(c.e.nome)}</button>
     </div>`;
+  }
+
+  // ---------- "Como veio?" (27/12/2026) ----------
+  // Preço longe do último (50% acima ou 40% abaixo) ou unidade diferente da
+  // do cadastro: a tela já traz a conta pronta e espera uma resposta. Nada é
+  // convertido sem toque, menos g↔kg e ml↔l, que são conta exata.
+  const ACIMA = 1.5, ABAIXO = 0.6;
+  const r6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+  const FAMILIA = { kg: ["kg", 1], g: ["kg", 0.001], l: ["l", 1], ml: ["l", 0.001] };
+  // quantas "para" cabem em 1 "de" (kg→g = 1000); null se não dá para saber
+  function fatorUnidade(de, para) {
+    if (de === para) return 1;
+    const a = FAMILIA[de], b = FAMILIA[para];
+    return a && b && a[0] === b[0] ? r6(a[1] / b[1]) : null;
+  }
+  const precoTxt = (v) => (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: v > 0 && v < 1 ? 4 : 2 });
+  const pctTxt = (v, ref) => { const d = (v / ref - 1) * 100; return (d >= 0 ? "+" : "") + fmt(d, 1) + "%"; };
+  const insDoItem = (it) => (it.modo === "estoque" && it.insumo_id ? insumoPorId(it.insumo_id) : null);
+  const foraDoNormal = (ref, p) => ref > 0 && p > 0 && (p > ref * ACIMA || p < ref * ABAIXO);
+  function precisaResponder(it) {
+    const ins = insDoItem(it);
+    if (it.remover || !ins || it.cx || it.dec) return false;
+    return ins.unidade !== it.unidade || foraDoNormal(Number(ins.preco_ref) || 0, it.preco_unitario);
+  }
+  function tipoNoNome(nome) {
+    const n = norm(nome).toUpperCase();
+    return /\b(CX|CXA|CAIXA)\b/.test(n) ? "cx" : /\b(FD|FDO|FARDO)\b/.test(n) ? "fardo" : "pct";
+  }
+  // o nome da nota diz o tamanho? "PK6UN", "C/12", "12X350ML", "CX 12,5KG"
+  function tamanhoPeloNome(nome, unidade) {
+    const t = norm(nome).toUpperCase(), med = { KG: "kg", G: "g", GR: "g", L: "l", LT: "l", ML: "ml" };
+    const nn = (x) => Number(String(x).replace(",", "."));
+    let n = null, tam = null, uTam = null;
+    const mx = t.match(/(\d+)\s*X\s*(\d+(?:[.,]\d+)?)\s*(KG|GR|G|LT|L|ML)?(?![A-Z])/);
+    if (mx) { n = Number(mx[1]); if (mx[3]) { tam = nn(mx[2]); uTam = med[mx[3]]; } else n = null; }
+    if (!n) {
+      const mc = t.match(/\b(?:PK|PCT|PCTE|PC|FD|FDO|FARDO|CX|CAIXA)\s*(?:C\s*\/\s*)?(\d+)\s*(?:UNIDADES|UNID|UND|UN|U)?\b(?![.,]\d)/)
+        || t.match(/\bC\s*\/\s*(\d+)(?![\d.,])/)
+        || t.match(/\b(\d+)\s*(?:UNIDADES|UNIDS|UNID|UND|UN|U)\b/);
+      if (mc) n = Number(mc[1]);
+    }
+    if (tam == null) { const mt = t.match(/(\d+(?:[.,]\d+)?)\s*(KG|GR|G|LT|L|ML)(?![A-Z])/); if (mt) { tam = nn(mt[1]); uTam = med[mt[2]]; } }
+    if (!FAMILIA[unidade]) return n >= 2 && n <= 1000 ? n : null;
+    const f = tam && uTam ? fatorUnidade(uTam, unidade) : null;
+    return f ? r6((n > 1 && mx ? n : 1) * tam * f) || null : null;
+  }
+  const TAMANHOS = [2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 24, 25, 30, 48, 50, 100];
+  // até 3 sugestões, a mais provável na frente: { q, nome, rotulo, motivo }
+  function sugestoesDe(it, ins) {
+    const ref = Number(ins.preco_ref) || 0, p = it.preco_unitario, u = ins.unidade, medida = !!FAMILIA[u];
+    const lista = [], tipo = tipoNoNome(it.nome_lido);
+    const plausivel = (q) => !ref || (p / q >= ref * ABAIXO && p / q <= ref * ACIMA);
+    const por = (q, nome, motivo, rotulo) => {
+      if (!(q > 0) || q === 1 || lista.some((s) => Math.abs(s.q / q - 1) < 0.02)) return;
+      const NOME = { cx: "Caixa", pct: "Pacote", fardo: "Fardo" };
+      lista.push({ q, nome, motivo, ok: plausivel(q),
+        rotulo: rotulo || `${NOME[nome] || nome[0].toUpperCase() + nome.slice(1)} ${medida ? "de" : "com"} ${fmt(q, 3)}${medida ? " " + u : ""}` });
+    };
+    const exato = fatorUnidade(it.unidade, u);
+    if (exato && exato !== 1) por(exato, "pct", "exato", `Converter de ${it.unidade} para ${u}`);
+    por(tamanhoPeloNome(it.nome_lido, u), tipo, "nome");
+    (ins.embalagens || []).forEach((e) => por(Number(e.quantidade), e.nome, "cadastro"));
+    if (ref > 0 && p > ref * ACIMA) {
+      const f = p / ref;
+      const m = TAMANHOS.map((t) => ({ t, d: Math.abs(f / t - 1) })).sort((a, b) => a.d - b.d)[0];
+      if (m.d <= 0.15 && !medida) por(m.t, tipo, "preco");
+      if (medida) { const q = u === "g" || u === "ml" ? Math.round(f / 10) * 10 : Math.round(f * 10) / 10; por(q, "pct", "peso", `Uns ${fmt(q, 2)} ${u} cada`); }
+    }
+    // preço baixo demais: pode ter vindo em g com a unidade escrita como kg
+    if (ref > 0 && p < ref * ABAIXO && (u === "kg" || u === "l")) por(0.001, "pct", "exato", `A nota estava em ${u === "kg" ? "gramas" : "ml"}`);
+    return lista.filter((s) => s.ok || s.motivo !== "cadastro").sort((a, b) => b.ok - a.ok).slice(0, 3);
+  }
+  const lido = (it) => (it.dec ? it.dec.antes : it.cx ? it.cx.antes : { quantidade: it.quantidade, unidade: it.unidade, preco_unitario: it.preco_unitario });
+  // 1 da nota = q na unidade do cadastro. O total da nota não muda.
+  function decidir(it, ins, q, extra) {
+    const antes = { ...lido(it) }, total = antes.quantidade * antes.preco_unitario;
+    it.cx = null; it.quantidade = r6(antes.quantidade * q); it.unidade = ins.unidade;
+    it.preco_unitario = it.quantidade ? r6(total / it.quantidade) : 0;
+    it.dec = { q, antes, ...extra };
+  }
+  // caixa com N é sempre a mesma; peso só se está escrito no nome da nota
+  function lembrete(it, ins, q, nome, motivo) {
+    if (q === 1 || motivo === "exato" || motivo === "cadastro" || (ins.embalagens || []).some((e) => Math.abs(e.quantidade - q) < 0.0005)) return null;
+    return !FAMILIA[ins.unidade] || motivo === "nome" ? { nome, quantidade: q, ligado: true } : null;
+  }
+  function desfazer(it) {
+    if (!it.dec) return;
+    const d = it.dec; it.dec = null;
+    if (d.troca) desfazerTroca(d.troca, it);
+    Object.assign(it, d.antes);
+  }
+  function blocoPergunta(it, k, ins) {
+    const ref = Number(ins.preco_ref) || 0, u = esc(ins.unidade), difere = ins.unidade !== it.unidade;
+    it.sug = sugestoesDe(it, ins);
+    const tit = difere
+      ? `A nota está em ${esc(it.unidade)} e o estoque conta em ${u}. Como veio?`
+      : `Preço muito ${it.preco_unitario > ref ? "acima" : "abaixo"} do normal (${precoTxt(ref)} por ${u}). Como veio?`;
+    const ops = it.sug.map((s, i) => {
+      const v = it.preco_unitario / s.q;
+      return `<button class="opc ${i === 0 && s.ok ? "melhor" : ""}" data-acao="sug" data-k="${k}" data-i="${i}"><b>${esc(s.rotulo)}</b>${i === 0 && s.ok ? `<em>${s.motivo === "peso" ? "estimativa" : "sugestão"}</em>` : ""}<br>
+        <small>Entram ${fmt(it.quantidade * s.q, 3)} ${u} a ${precoTxt(v)}${ref ? ` (${pctTxt(v, ref)})` : ""}${s.motivo === "peso" ? " · confira na balança" : ""}</small></button>`;
+    }).join("");
+    return `<div class="perguntaPreco"><div class="tit">${tit}</div>${ops}
+      <div class="linhaQtd"><span>1 ${difere ? esc(it.unidade) : "item"} da nota tem</span><input inputmode="decimal" data-campo="outra" data-k="${k}" value="${esc(it.outra || "")}"><span>${u}</span><button class="opc" data-acao="outra" data-k="${k}">Usar</button></div>
+      <div class="bad" style="font-size:13px" id="errOutra-${k}"></div>
+      ${difere ? `<button class="opc" data-acao="soUnidade" data-k="${k}">Já são ${fmt(it.quantidade, 3)} ${u}, só a unidade foi lida errada</button>`
+        : `<button class="opc" data-acao="certo" data-k="${k}">Está certo, o preço ${it.preco_unitario > ref ? "subiu" : "caiu"} mesmo</button>`}
+    </div>`;
+  }
+  function blocoResposta(it, k, ins) {
+    const d = it.dec, ref = Number(ins.preco_ref) || 0, t = d.troca, l = d.lembrar;
+    return `<div class="resposta"><b>${d.certo ? "Preço confirmado:" : `Entram ${fmt(it.quantidade, 3)} ${esc(ins.unidade)} a`} ${precoTxt(it.preco_unitario)}${d.certo ? ` por ${esc(ins.unidade)}` : ""}</b>
+      ${ref ? `<br>Antes ${precoTxt(ref)} (${pctTxt(it.preco_unitario, ref)}).` : ""} O total da nota não muda.
+      ${t ? `<br>⇄ O cadastro passa de ${esc(t.de)} para ${esc(t.para)} quando você confirmar.` : ""}
+      ${l ? `<label><input type="checkbox" data-campo="lembrar" data-k="${k}" ${l.ligado ? "checked" : ""}> Lembrar nas próximas notas deste produto</label>` : ""}
+      <button class="link" data-acao="desfazer" data-k="${k}">Trocar</button></div>`;
+  }
+
+  // ---------- mudar a unidade sem sair da nota ----------
+  const trocas = {};   // insumo_id -> { insumo_id, de, para, fator }
+  // o cadastro muda aqui na tela; no banco, só quando a nota for confirmada
+  function converterNaTela(id, para, f, menos) {
+    const ins = insumoPorId(id), de = ins.unidade;
+    ins.unidade = para;
+    if (ins.preco_ref) ins.preco_ref = ins.preco_ref / f;
+    ins.embalagens = (ins.embalagens || []).map((e) => ({ ...e, quantidade: r6(e.quantidade * f) }));
+    itens.forEach((o) => {
+      if (o.insumo_id !== id) return;
+      if (o !== menos && o.modo === "estoque") {
+        if (o.cx) { Object.assign(o, o.cx.antes); o.cx = null; }
+        if (o.unidade === de) { o.quantidade = r6(o.quantidade * f); o.preco_unitario = r6(o.preco_unitario / f); o.unidade = para; }
+        o.dec = null; o.u = null;
+      }
+      o.busca = rotuloInsumo(ins);
+    });
+  }
+  function desfazerTroca(t, menos) {
+    if (!trocas[t.insumo_id]) return;
+    delete trocas[t.insumo_id];
+    converterNaTela(t.insumo_id, t.de, 1 / t.fator, menos);
+  }
+  const perto = (it, ins) => { const b = lido(it); return b.unidade === ins.unidade && !foraDoNormal(Number(ins.preco_ref) || 0, b.preco_unitario); };
+  function abrirUnidade(it, ins) {
+    it.u = { vem: tipoNoNome(it.nome_lido), su: ins.unidade, k: "", f: "", previa: null, erro: "", login: false };
+    preencherU(it, ins);
+  }
+  function preencherU(it, ins) {
+    const u = it.u, b = lido(it), exato = fatorUnidade(b.unidade, u.su);
+    // un → un vale 1 por padrão só se o preço já é o da unidade
+    const q = (b.unidade === u.su && perto(it, ins) ? 1 : null) || (exato && b.unidade !== u.su ? exato : null) || tamanhoPeloNome(it.nome_lido, u.su);
+    u.k = q ? fmt(q, 6).replace(/\./g, "") : "";
+    u.fTocado = false; espelharF(it, ins);
+  }
+  function espelharF(it, ins) {
+    const u = it.u, ex = fatorUnidade(ins.unidade, u.su);
+    if (ex) u.f = fmt(ex, 6).replace(/\./g, "");
+    else if (!u.fTocado) u.f = perto(it, ins) ? u.k : "";
+  }
+  function resultadoU(it, ins) {
+    const u = it.u, b = lido(it), k = num(u.k), f = num(u.f), muda = u.su !== ins.unidade;
+    if (!(k > 0)) return `<div class="aviso warn">Diga quanto tem em cada um para eu fazer a conta.</div>`;
+    let h = `<div class="resposta" style="margin:0"><b>Entram ${fmt(b.quantidade * k, 3)} ${esc(u.su)} a ${precoTxt(b.preco_unitario / k)} por ${esc(u.su)}</b><br>O total da nota continua ${brl(b.quantidade * b.preco_unitario)}</div>`;
+    if (muda && f > 0) {
+      const ref = Number(ins.preco_ref) || 0, pv = u.previa;
+      h += `<div class="perguntaPreco" style="margin:9px 0 0"><div class="tit">O cadastro hoje está em ${esc(ins.unidade)}. Ao mudar:</div><div style="font-size:14px;line-height:1.6">
+        ${pv ? `Saldo: ${fmt(pv.saldo, 2)} ${esc(ins.unidade)} viram ${fmt(pv.saldo * f, 2)} ${esc(u.su)}<br>` : ""}
+        ${ref ? `Último preço: ${precoTxt(ref)}/${esc(ins.unidade)} vira ${precoTxt(ref / f)}/${esc(u.su)}<br>` : ""}
+        ${pv ? `${pv.fichas} ficha(s) técnica(s) e ${pv.receitas} receita(s) serão convertidas` : ""}</div></div>`;
+    }
+    return h;
+  }
+  function blocoUnidade(it, k, ins) {
+    const u = it.u, b = lido(it), muda = u.su !== ins.unidade, exK = fatorUnidade(b.unidade, u.su), exF = fatorUnidade(ins.unidade, u.su);
+    const VEM = { pct: "pacote", cx: "caixa", fardo: "fardo", peca: "peça", un: "unidade" };
+    const contavel = !FAMILIA[b.unidade], nomeVem = contavel ? VEM[u.vem] : b.unidade;
+    let h = `<div class="mudar"><div class="fecha"><span>Mudar a unidade</span><button class="x" data-acao="fechaU" data-k="${k}" title="Fechar">✕</button></div>
+      <div class="g2"><div><div class="mini">Na nota veio em</div>${contavel
+        ? `<select data-campo="uVem" data-k="${k}">${Object.entries(VEM).map(([v, t]) => `<option value="${v}" ${u.vem === v ? "selected" : ""}>${t}</option>`).join("")}</select>`
+        : `<input value="${esc(b.unidade)}" disabled>`}</div>
+      <div><div class="mini">Estoque controla em</div><select data-campo="uSu" data-k="${k}" ${trocas[ins.id] ? "disabled" : ""}>${UNIDADES.map((x) => `<option ${x === u.su ? "selected" : ""}>${x}</option>`).join("")}</select></div></div>`;
+    if (exK && b.unidade !== u.su) h += `<div style="font-size:14px">1 ${esc(b.unidade)} = <b>${fmt(exK, 6)} ${esc(u.su)}</b></div>`;
+    else h += `<div><div class="mini">1 ${esc(nomeVem)} da nota tem quantos ${esc(u.su)}?</div><input inputmode="decimal" data-campo="uK" data-k="${k}" value="${esc(u.k)}"></div>`;
+    if (muda && !exF) h += `<div><div class="mini">1 ${esc(ins.unidade)} do estoque de hoje vale quantos ${esc(u.su)}? Isto converte o saldo e as fichas.</div><input inputmode="decimal" data-campo="uF" data-k="${k}" value="${esc(u.f)}"></div>`;
+    if (u.login) h += `<div class="perguntaPreco" style="margin:0"><div class="tit">Só a gestão muda o cadastro. Entre com o login do painel.</div>
+      <input id="uEmail-${k}" type="email" autocomplete="username" placeholder="E-mail" value="${esc(u.email || "")}">
+      <input id="uSenha-${k}" type="password" autocomplete="current-password" placeholder="Senha">
+      <button class="opc" style="text-align:center;font-weight:700" data-acao="uEntrar" data-k="${k}">Entrar</button></div>`;
+    h += `<div id="uRes-${k}">${resultadoU(it, ins)}</div>
+      ${u.erro ? `<div class="erro" style="margin:0">${esc(u.erro)}</div>` : ""}
+      ${u.login ? "" : `<button class="btn" data-acao="uUsar" data-k="${k}">${muda ? "Usar e mudar o cadastro" : "Usar nesta nota"}</button>`}</div>`;
+    return h;
+  }
+
+  // ---------- login da gestão (só para mudar cadastro) ----------
+  const GUARDA = "mk_pedido_gestao";
+  let sessao = null;
+  const lerGuarda = (c) => { try { return JSON.parse(localStorage.getItem(c) || "null"); } catch { return null; } };
+  function guardarSessao(s) { sessao = s; try { s ? localStorage.setItem(GUARDA, JSON.stringify(s)) : localStorage.removeItem(GUARDA); } catch { /* sem armazenamento: vale só nesta página */ } }
+  const valendo = (s) => s && s.access_token && Number(s.expires_at) > Date.now() / 1000 + 60;
+  async function pedirSessao(tipo, corpo) {
+    const l = D.login || {};
+    if (!l.url || !l.chave) throw new Error("O login ainda não está disponível. Falta publicar a função do robô.");
+    const r = await fetch(`${l.url}/auth/v1/token?grant_type=${tipo}`, { method: "POST",
+      headers: { "Content-Type": "application/json", apikey: l.chave }, body: JSON.stringify(corpo) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.access_token) throw new Error(r.status === 400 ? "E-mail ou senha não conferem." : "Não consegui entrar agora. Tente de novo.");
+    guardarSessao({ access_token: j.access_token, refresh_token: j.refresh_token, expires_at: j.expires_at || Date.now() / 1000 + (j.expires_in || 3600) });
+  }
+  async function acessoGestao() {
+    if (!sessao) sessao = lerGuarda(GUARDA);
+    if (valendo(sessao)) return sessao.access_token;
+    if (sessao && sessao.refresh_token) {
+      try { await pedirSessao("refresh_token", { refresh_token: sessao.refresh_token }); return sessao.access_token; }
+      catch { guardarSessao(null); }
+    }
+    return null;
+  }
+  // saldo e fichas do produto; sem login de gestão, abre o login
+  async function buscarPrevia(it, ins) {
+    const u = it.u; if (!u) return false;
+    u.erro = "";
+    if (u.su === ins.unidade) { u.login = false; u.previa = null; return true; }
+    const acesso = await acessoGestao();
+    if (!acesso) { u.login = true; return false; }
+    try { u.previa = await chamar({ acao: "previa_unidade", insumo_id: ins.id, acesso }); u.login = false; return true; }
+    catch (e) { u.erro = e.message; if (/gestão/.test(e.message)) { guardarSessao(null); u.login = true; } return false; }
+  }
+  async function usarUnidade(it) {
+    const ins = insDoItem(it), u = it.u; if (!ins || !u) return;
+    const k = num(u.k), f = num(u.f), muda = u.su !== ins.unidade;
+    if (!(k > 0)) { u.erro = "Diga quanto tem em cada um."; return; }
+    if (!muda) {
+      const b = lido(it);
+      const motivo = fatorUnidade(b.unidade, ins.unidade) && b.unidade !== ins.unidade ? "exato" : "digitado";
+      const troca = it.dec && it.dec.troca;
+      decidir(it, ins, k, { lembrar: lembrete(it, ins, k, u.vem === "peca" || u.vem === "un" ? "pct" : u.vem, motivo), troca });
+      it.u = null; return;
+    }
+    if (!(f > 0)) { u.erro = `Diga quanto vale 1 ${ins.unidade} do estoque em ${u.su}.`; return; }
+    if (!u.previa && !await buscarPrevia(it, ins)) return;
+    if (it.u !== u) return; // fechou enquanto carregava
+    const antes = { ...lido(it) };
+    const t = { insumo_id: ins.id, de: ins.unidade, para: u.su, fator: f };
+    Object.assign(it, antes); it.dec = null; it.cx = null;
+    converterNaTela(ins.id, u.su, f, it);
+    trocas[ins.id] = t;
+    decidir(it, ins, k, { troca: t, lembrar: null });
+    it.u = null;
   }
 
   // "Calda de chocolate" e "calda chocolate" são o mesmo produto (igual ao robô)
@@ -321,7 +604,14 @@
     h += `<div class="total"><span>Total</span><span>${brl(total)}</span></div>`;
     h += cardPagamento(total);
     $app.innerHTML = h;
-    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
+    $erroRodape.innerHTML = ""; // mexeu na tela: o aviso antigo não vale mais
+    rotuloBotao(total);
+  }
+  // enquanto falta resposta, o botão não lança: leva até o item
+  const faltando = () => itens.filter(precisaResponder).length;
+  function rotuloBotao(total) {
+    const n = faltando();
+    $btn.textContent = n ? `Falta responder ${n} ${n > 1 ? "itens" : "item"} · ${brl(total)}` : `Confirmar e lançar · ${brl(total)}`;
   }
 
   function cardItem(it, k) {
@@ -330,13 +620,14 @@
     let avisos = "";
     if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">❓ Escolha um produto da lista, cadastre um novo ou marque "não é insumo".</div>`;
     // com a pergunta das caixas, ela resolve unidade, preço e embalagem de uma vez
-    if (ins && it.cx) avisos += blocoCaixa(it, k);
+    if (ins && it.u) avisos += blocoUnidade(it, k, ins);
+    else if (ins && it.cx) avisos += blocoCaixa(it, k);
+    else if (ins && it.dec) avisos += blocoResposta(it, k, ins);
+    else if (precisaResponder(it)) avisos += blocoPergunta(it, k, ins);
     else {
-    if (ins && ins.unidade !== it.unidade) avisos += `<div class="aviso bad">⚠️ ${esc(ins.nome)} é contado em <b>${esc(ins.unidade)}</b> e aqui está em <b>${esc(it.unidade)}</b>.
-      <button class="chip az" data-acao="usarUnid" data-k="${k}">usar ${esc(ins.unidade)}</button></div>`;
     if (ins && ins.preco_ref && it.preco_unitario > ins.preco_ref * 1.01) {
       const pct = (it.preco_unitario / ins.preco_ref - 1) * 100;
-      avisos += `<div class="aviso ${pct > 100 ? "bad" : "warn"}">📈 ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)${pct > 100 ? " — confira se não é caixa/pacote" : ""}</div>`;
+      avisos += `<div class="aviso warn">📈 ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)</div>`;
     }
     // embalagem cadastrada no insumo (cx = 144 un): tem preferência sobre o palpite pelo nome
     const embs = ins && Array.isArray(ins.embalagens) ? ins.embalagens : [];
@@ -357,6 +648,7 @@
     if (pack && !temEmb && it.unidade === "un") avisos += `<div class="aviso warn">📦 Parece pacote com <b>${pack}</b>.
       <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
     }
+    if (ins && !it.u) avisos += `<button class="link" style="font-size:13px" data-acao="abreU" data-k="${k}">⇄ Mudar a unidade ou o cadastro</button>`;
 
     let produto = "";
     if (it.modo === "estoque") produto = `<div class="ac"><input autocomplete="off" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque"><div class="dd" id="dd-prod-${k}"></div></div>`;
@@ -367,7 +659,7 @@
       <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha…</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
     if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
 
-    return `<div class="card">
+    return `<div class="card" id="item-${k}">
       <div class="lido"><span>${k + 1}. <b>${esc(it.nome_lido || "item novo")}</b></span><button class="x" data-acao="tirar" data-k="${k}" title="Tirar item">🗑</button></div>
       ${produto}
       <div class="chips">
@@ -450,6 +742,16 @@
     if (el.id === "fornecedor") return;
     const it = itens[k];
     if (campo === "caixas") { if (it.cx) { it.cx.n = num(el.value); aplicarCaixas(it); atualizaRodape(); } return; }
+    if (campo === "outra") { it.outra = el.value; const er = document.getElementById("errOutra-" + k); if (er) er.textContent = ""; return; }
+    if (campo === "uK" || campo === "uF") {
+      const ins = insDoItem(it); if (!ins || !it.u) return;
+      if (campo === "uK") { it.u.k = el.value; espelharF(it, ins); const cf = $app.querySelector(`input[data-campo="uF"][data-k="${k}"]`); if (cf) cf.value = it.u.f; }
+      else { it.u.f = el.value; it.u.fTocado = true; }
+      document.getElementById("uRes-" + k).innerHTML = resultadoU(it, ins); return;
+    }
+    // mexeu à mão: a resposta de antes não vale mais. Se o cadastro foi
+    // trocado por este item, a troca fica (o "Trocar" volta tudo).
+    if (it.dec && !it.dec.troca && ["quantidade", "preco_unitario", "total"].includes(campo)) { it.dec = null; it.convertido = true; }
     // mexeu na quantidade/preço à mão: a pergunta das caixas sai de cena
     if (it.cx && ["quantidade", "preco_unitario", "total"].includes(campo)) { it.cx = null; it.convertido = true; }
     if (campo === "quantidade") { it.quantidade = num(el.value); atualizaTotalDe(k); }
@@ -470,7 +772,14 @@
       trocouProduto(it);
       setTimeout(() => { if (!escolhendo) render(); }, 300); return;
     }
-    if (campo === "unidade") { if (itens[k].cx) { itens[k].cx = null; itens[k].convertido = true; } itens[k].unidade = el.value; render(); return; }
+    if (campo === "lembrar") { if (itens[k].dec && itens[k].dec.lembrar) itens[k].dec.lembrar.ligado = el.checked; return; }
+    if (campo === "uVem") { itens[k].u.vem = el.value; render(); return; }
+    if (campo === "uSu") {
+      const it = itens[k], ins = insDoItem(it); if (!ins || !it.u) return;
+      it.u.su = el.value; it.u.previa = null; it.u.login = false; preencherU(it, ins); render();
+      buscarPrevia(it, ins).then(() => { if (it.u) render(); }); return;
+    }
+    if (campo === "unidade") { if (itens[k].dec) { if (itens[k].dec.troca) { render(); return; } itens[k].dec = null; itens[k].convertido = true; } if (itens[k].cx) { itens[k].cx = null; itens[k].convertido = true; } itens[k].unidade = el.value; render(); return; }
     if (campo === "novo_tipo") { itens[k].novo_tipo = el.value; return; }
     if (campo === "despesa_centro") { itens[k].despesa_centro = el.value; return; }
     if (campo === "pago_em") { pag.pago_em = el.value; return; }
@@ -489,13 +798,13 @@
   }
   function atualizaRodape() {
     const total = r2(itens.filter((i) => !i.remover).reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
-    $btn.textContent = `Confirmar e lançar · ${brl(total)}`;
+    rotuloBotao(total);
   }
   $app.addEventListener("click", (e) => {
     const el = e.target.closest("[data-acao]"); if (!el) return;
     const a = el.dataset.acao, k = Number(el.dataset.k);
     if (a === "modo") { itens[k].modo = el.dataset.v; if (el.dataset.v !== "nao") itens[k].despesa_centro = ""; trocouProduto(itens[k]); }
-    if (a === "tirar") itens[k].remover = true;
+    if (a === "tirar") { desfazer(itens[k]); itens[k].remover = true; }
     if (a === "add") itens.push({ id: null, nome_lido: "", quantidade: 1, unidade: "un", preco_unitario: 0, modo: "estoque",
       insumo_id: null, despesa_centro: "", novo_nome: "", novo_tipo: "", busca: "", remover: false, convertido: true });
     if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); trocouProduto(itens[k]); } }
@@ -503,7 +812,28 @@
     if (a === "cxMais" && itens[k].cx) { itens[k].cx.n += 1; aplicarCaixas(itens[k]); }
     if (a === "trocaEmb" && itens[k].cx) { const e = itens[k].cx.embs[Number(el.dataset.i)]; if (e) { const c = itens[k].cx; c.e = e; if (c.ref > 0) c.n = Math.round(c.total / (e.quantidade * c.ref)) || 1; aplicarCaixas(itens[k]); } }
     if (a === "semCaixa" && itens[k].cx) { Object.assign(itens[k], itens[k].cx.antes); itens[k].cx = null; itens[k].convertido = true; }
-    if (a === "usarUnid") { const ins = insumoPorId(itens[k].insumo_id); if (ins) itens[k].unidade = ins.unidade; }
+    const alvo = itens[k], insA = alvo ? insDoItem(alvo) : null;
+    if (a === "sug" && insA) { const s = (alvo.sug || [])[Number(el.dataset.i)]; if (s) decidir(alvo, insA, s.q, { lembrar: lembrete(alvo, insA, s.q, s.nome, s.motivo) }); }
+    if (a === "outra" && insA) {
+      const q = num(alvo.outra);
+      if (!(q > 0)) { document.getElementById("errOutra-" + k).textContent = "Digite a quantidade primeiro."; return; }
+      decidir(alvo, insA, q, { lembrar: lembrete(alvo, insA, q, tipoNoNome(alvo.nome_lido), "digitado") }); alvo.outra = "";
+    }
+    if (a === "certo" && insA) decidir(alvo, insA, 1, { certo: true, lembrar: null });
+    if (a === "soUnidade" && insA) decidir(alvo, insA, 1, { lembrar: null });
+    if (a === "desfazer" && alvo) desfazer(alvo);
+    if (a === "abreU" && insA) abrirUnidade(alvo, insA);
+    if (a === "fechaU" && alvo) alvo.u = null;
+    if (a === "uUsar" && insA) { el.disabled = true; usarUnidade(alvo).then(render); return; }
+    if (a === "uEntrar" && insA) {
+      const email = document.getElementById("uEmail-" + k).value.trim(), senha = document.getElementById("uSenha-" + k).value;
+      if (!email || !senha) { alvo.u.email = email; alvo.u.erro = "Preencha e-mail e senha."; render(); return; }
+      el.disabled = true; el.textContent = "Entrando…"; alvo.u.email = email;
+      pedirSessao("password", { email, password: senha })
+        .then(() => buscarPrevia(alvo, insA))
+        .catch((e) => { if (alvo.u) alvo.u.erro = e.message; }).then(render);
+      return;
+    }
     if (a === "emb") { const n = Number(el.dataset.n), it = itens[k]; const t = it.quantidade * it.preco_unitario;
       const ins = insumoPorId(it.insumo_id);
       it.quantidade = r4(it.quantidade * n); it.preco_unitario = r4(t / it.quantidade); it.convertido = true;
@@ -533,6 +863,7 @@
       if (it.modo === "estoque") {
         const ins = insumoPorId(it.insumo_id);
         if (!ins) return `${n}: escolha um produto da lista (ou cadastre novo / não é insumo).`;
+        if (precisaResponder(it)) return `${n}: responda como veio (caixa, peso ou preço certo).`;
         if (ins.unidade !== it.unidade) return `${n}: a unidade tem que ser ${ins.unidade}, igual ao cadastro.`;
       }
       if (it.modo === "novo" && (!it.novo_nome.trim() || !it.novo_tipo)) return `${n}: dê nome e tipo ao produto novo.`;
@@ -548,11 +879,18 @@
     cab.fornecedor = (document.getElementById("fornecedor") || {}).value ?? cab.fornecedor;
     const erro = validar();
     $erroRodape.innerHTML = erro ? `<div class="erro">${esc(erro)}</div>` : "";
-    if (erro) return;
+    if (erro) {
+      const i = itens.findIndex(precisaResponder);
+      if (i >= 0) document.getElementById("item-" + i).scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const emUso = Object.values(trocas).filter((t) => itens.some((i) => !i.remover && i.modo === "estoque" && i.insumo_id === t.insumo_id));
     $btn.disabled = true; $btn.textContent = "Lançando…";
     try {
+      const acesso = emUso.length ? await acessoGestao() : null;
+      if (emUso.length && !acesso) throw new Error("O login da gestão venceu. No item com a unidade trocada, toque em Trocar e entre de novo.");
       const r = await chamar({
-        acao: "confirmar", fornecedor: cab.fornecedor, data: cab.data,
+        acao: "confirmar", trocas: emUso, acesso, fornecedor: cab.fornecedor, data: cab.data,
         forma: pag.forma, pago_em: pag.pago_em, vencimentos: pag.vencimentos,
         itens: itens.map((it) => ({
           id: it.id, remover: it.remover, nome_lido: it.nome_lido || it.novo_nome || it.busca,
@@ -561,6 +899,8 @@
           novo_nome: it.modo === "novo" ? it.novo_nome.trim() : null,
           novo_tipo: it.modo === "novo" ? it.novo_tipo : null,
           despesa_centro: it.modo === "nao" ? it.despesa_centro : null,
+          lembrar: it.modo === "estoque" && it.dec && it.dec.lembrar && it.dec.lembrar.ligado
+            ? { nome: it.dec.lembrar.nome, quantidade: it.dec.lembrar.quantidade } : null,
         })),
       });
       const res = r.resultado || {};
