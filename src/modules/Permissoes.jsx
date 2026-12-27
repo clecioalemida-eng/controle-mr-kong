@@ -6,6 +6,13 @@ import {
 import { supabase } from "../lib/supabaseClient";
 import { CATALOGO } from "../lib/permissoes";
 
+// A função que a pessoa escolheu ao criar a conta. É só o pedido: quem dá o
+// acesso é o cargo escolhido na aprovação.
+const FUNCAO_PEDIDA = {
+  administrador: "Administrador", gerente: "Gerente", garcom: "Garçom", chapa: "Chapeiro",
+  bar: "Bar", cozinha: "Cozinha", caixa: "Caixa", cartao_ponto: "Cartão de ponto (só bate ponto)",
+};
+
 const NIVEIS = [
   { valor: "nenhum", rotulo: "—" },
   { valor: "ver", rotulo: "Ver" },
@@ -340,6 +347,9 @@ export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou })
                         {p.nome}{p.id === meuId ? " · você" : ""}
                       </div>
                       <div style={{ fontSize: 11, color: "#8A8778" }}>{p.email}</div>
+                      {pendente && FUNCAO_PEDIDA[p.cargo] && (
+                        <div style={{ fontSize: 12, color: "#22231F", marginTop: 2 }}>Pediu a função: <b>{FUNCAO_PEDIDA[p.cargo]}</b></div>
+                      )}
                     </div>
 
                     {p.is_admin ? (
