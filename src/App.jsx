@@ -15,6 +15,7 @@ import GenteGestao from "./modules/GenteGestao";
 import Desempenho from "./modules/Desempenho";
 import Crm from "./modules/Crm";
 import Ponto from "./modules/Ponto";
+import Treinamentos from "./modules/Treinamentos";
 // O Painel da gerente virou uma aba do Placar (o Placar importa ele).
 import Placar from "./modules/Placar";
 // Mapa: chave do módulo (banco) -> componente React que o renderiza.
@@ -59,6 +60,7 @@ const COMPONENTES_MODULO = {
   desempenho: DesempenhoNoPlacar,
   crm: Crm,
   ponto: Ponto,
+  treinamentos: Treinamentos,
   // Chave antiga "gerente": o endereço #gerente e a permissão continuam.
   gerente: Placar,
 };

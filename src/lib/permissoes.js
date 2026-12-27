@@ -45,6 +45,9 @@ export const CATALOGO = [
       { chave: "ponto.rostos",    nome: "Rostos e PIN",          sensivel: true },
     ],
   },
+  // Treinamentos (migração 292). "ver" consulta as notas; "editar" manda o
+  // link, inclui motoboy e dá treino extra. As regras são do administrador.
+  { chave: "treinamentos",    nome: "Treinamentos" },
   {
     chave: "financeiro",
     nome: "Financeiro",

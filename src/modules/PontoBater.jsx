@@ -37,6 +37,7 @@ export default function PontoBater({ onSair }) {
   const [dica, setDica] = useState("Abrindo a câmera…");
   const [pessoa, setPessoa] = useState(null);
   const [resultado, setResultado] = useState(null);
+  const [treinoPendente, setTreinoPendente] = useState(false);
   const [pin, setPin] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [agora, setAgora] = useState(new Date());
@@ -49,7 +50,7 @@ export default function PontoBater({ onSair }) {
   const recomecar = useCallback(() => {
     prova.current = { descritor: null, pin: null, foto: null, visto: null };
     esperarSair.current = Date.now() + 8000;
-    setPessoa(null); setResultado(null); setPin(""); setAviso(""); setOcupado(false);
+    setPessoa(null); setResultado(null); setTreinoPendente(false); setPin(""); setAviso(""); setOcupado(false);
     irPara("camera");
   }, [irPara]);
 
@@ -159,6 +160,12 @@ export default function PontoBater({ onSair }) {
     if (error) { setAviso("Não consegui registrar. Confira a internet e toque de novo."); return; }
     if (!data.ok) { setAviso(MOTIVOS[data.motivo] || "Não consegui registrar. Tente de novo."); return; }
     setResultado(data); irPara("feito");
+    // Lembrete do treino (migração 292): só depois da batida gravada, e sem
+    // atrapalhar se a resposta falhar.
+    const dono = pessoa.pessoa_id;
+    supabase.rpc("treino_pendente", { p_pessoa: dono }).then(({ data: falta }) => {
+      if (falta === true && passoRef.current === "feito") setTreinoPendente(true);
+    });
   };
 
   const primeiro = (pessoa?.nome || "").split(" ")[0];
@@ -255,6 +262,7 @@ export default function PontoBater({ onSair }) {
               <h1>{NOMES[resultado.tipo]} registrada</h1>
               <div className="ponto-hora">{resultado[resultado.tipo]}</div>
               <p>{textoFeito}</p>
+              {treinoPendente && <p className="ponto-aviso">Seu treinamento está pendente. Peça o link para a gerente.</p>}
             </div>
             <div className="ponto-botoes"><button className="escuro" onClick={recomecar}>Próxima pessoa</button></div>
           </>

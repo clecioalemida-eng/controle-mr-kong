@@ -19,6 +19,10 @@
 // abre as vagas de diarista, só pela função; a gerente escolhe a pessoa de
 // cada vaga e quem cobre cada intervalo. Com vaga aberta não dá pra enviar.
 //
+// Treinamentos (migração 292): quem não passou no treino da função da
+// noite aparece marcado. Com a regra ligada em Treinamentos > Regras, essa
+// pessoa só entra com liberação da noite, e o dia não é enviado sem isso.
+//
 // Registrado com horário na Jornada: quem decide é a Jornada (folga e
 // horário). Mexer aqui grava lá — um lugar só. Os demais (freela,
 // diarista, registrado sem horário) ficam em previsoes_escala, com horário
@@ -81,7 +85,7 @@ function pendenciasDe(p) {
 // ---------------------------------------------------------------------------
 // Turnos de um dia: quem trabalha, em que função e horário
 // ---------------------------------------------------------------------------
-function turnosDoDia(dia, pessoas, prev, ajustes, cal) {
+export function turnosDoDia(dia, pessoas, prev, ajustes, cal) {
   if (casaFechada(dia, cal)) return [];
   const lista = [];
   pessoas.forEach((p) => {
@@ -238,7 +242,7 @@ export default function PrevisaoEscala() {
   const carregar = useCallback(async () => {
     setErro("");
     const { data: usuario } = await supabase.auth.getUser();
-    const [rp, rprev, rdias, raj, rcal, rcob, rpres, rperfil, rpad, rvag, rcobi] = await Promise.all([
+    const [rp, rprev, rdias, raj, rcal, rcob, rpres, rperfil, rpad, rvag, rcobi, rtre] = await Promise.all([
       // Todo mundo: os ativos na lista, os outros em "Outras pessoas".
       supabase.from("pessoas").select("*").order("nome"),
       supabase.from("previsoes_escala").select("*").gte("dia", de).lte("dia", ate),
@@ -253,6 +257,8 @@ export default function PrevisaoEscala() {
       supabase.from("escala_padrao").select("*"),
       supabase.from("vagas_escala").select("*").gte("dia", dias[0]).lte("dia", dias[dias.length - 1]),
       supabase.from("coberturas_intervalo").select("*").gte("dia", dias[0]).lte("dia", dias[dias.length - 1]),
+      // Sem a migração 292 vem erro, e a tela segue como antes.
+      supabase.rpc("treino_escala", { p_de: dias[0], p_ate: dias[dias.length - 1] }),
     ]);
     const falta = [rprev, rcob].find((r) => r.error);
     if (rp.error) setErro(rp.error.message);
@@ -272,13 +278,14 @@ export default function PrevisaoEscala() {
       padrao: rpad.data || [],
       vagas: rvag.data || [],
       coberturas: rcobi.data || [],
+      treino: rtre.error || !rtre.data ? null : { ...rtre.data, aprovados: new Set(rtre.data.aprovados) },
     });
   }, [de, ate, dias, hoje]);
   useEffect(() => { carregar(); }, [carregar]);
 
   if (!dados) return <div style={{ fontSize: 13, color: "#8A8778", display: "flex", gap: 8, alignItems: "center" }}><Loader2 size={15} /> Carregando…</div>;
 
-  const { pessoas, inativos, prev, status, ajustes, cal, regras, presencas, eu, padrao, vagas, coberturas } = dados;
+  const { pessoas, inativos, prev, status, ajustes, cal, regras, presencas, eu, padrao, vagas, coberturas, treino } = dados;
   const statusDe = (dia) => status[dia]?.status || "rascunho";
   // A previsão pode ser mexida até o próprio dia (a janela já começa hoje).
   // Mexer num dia enviado ou aprovado devolve o dia para rascunho: ele
@@ -293,6 +300,23 @@ export default function PrevisaoEscala() {
   const voltarParaRascunho = async (dia) => {
     if (!["aprovada", "enviada"].includes(statusDe(dia))) return;
     await supabase.from("previsoes_escala_dias").upsert({ dia, status: "rascunho", fechada: false, atualizado_em: new Date().toISOString() }, { onConflict: "dia" });
+  };
+
+  // ----- treino da função da noite (migração 292) -----
+  // null: função sem treino. Senão "ok", "liberado" ou "falta".
+  const treinoDe = (p, papel, dia) => {
+    if (!treino || !(treino.treinos || []).includes(papel)) return null;
+    if (treino.aprovados.has(`${p.id}|${papel}`)) return { estado: "ok" };
+    const motivo = treino.liberados[`${p.id}|${dia}`];
+    return motivo ? { estado: "liberado", motivo } : { estado: "falta", exigir: !!treino.exigir };
+  };
+  const liberarTreino = async (p, dia) => {
+    const motivo = window.prompt(`${primeiroNome(p.nome)} ainda não passou no treino.\n\nPara liberar só a noite de ${br(lerData(dia))}, escreva o motivo:`, "");
+    if (motivo === null) return false;
+    const { error } = await supabase.rpc("treino_liberar", { p_pessoa: p.id, p_dia: dia, p_motivo: motivo });
+    if (error) { setErro(error.message); return false; }
+    await carregar();
+    return true;
   };
 
   // ----- análise de cada dia -----
@@ -453,6 +477,13 @@ export default function PrevisaoEscala() {
     const comVaga = paraEnviar.filter((d) => vagas.some((v) => v.dia === d));
     if (comVaga.length) {
       setErro(`Ainda tem vaga de diarista sem pessoa em ${comVaga.map((d) => `${DIAS_SEM[lerData(d).getDay()]} ${br(lerData(d))}`).join(", ")}. Escolha a pessoa ou tire a vaga antes de enviar.`);
+      return;
+    }
+    // Pega também quem entrou pela escala padrão, por vaga ou por sugestão.
+    const semTreino = treino?.exigir ? paraEnviar.flatMap((d) => turnosDoDia(d, pessoas, prev, ajustes, cal)
+      .filter((t) => treinoDe(t.p, t.papel, d)?.estado === "falta").map((t) => `${primeiroNome(t.p.nome)} (${DIAS_SEM[lerData(d).getDay()]} ${br(lerData(d))})`)) : [];
+    if (semTreino.length) {
+      setErro(`Sem o treino da função: ${semTreino.join(", ")}. Mande o link em Treinamentos, ou toque em "Liberar só hoje" ao lado do nome.`);
       return;
     }
     const comentario = window.prompt(`Enviar a previsão de ${br(lerData(paraEnviar[0]))} a ${br(lerData(paraEnviar[paraEnviar.length - 1]))} para aprovação?${totalAlertas ? `\n\nAinda há ${totalAlertas} faixa(s) descoberta(s). Se quiser, explique:` : "\n\nComentário (opcional):"}`, "");
@@ -639,6 +670,7 @@ export default function PrevisaoEscala() {
                   {g.itens.map(({ p, turno }) => (
                     <div key={p.id}>
                       <LinhaPessoa p={p} dia={diaSel} turno={turno}
+                        treino={treinoDe(p, turno?.papel || p.papel, diaSel)} liberarTreino={liberarTreino}
                         ajustes={ajustes} cal={cal} prev={prev} presencas={presencas} editavel={editavel && !ocupado}
                         semDoc={pendenciasDe(p).length > 0} onCompletar={() => setCompletarId(completarId === p.id ? null : p.id)}
                         gravarPrevisao={gravarPrevisao} tirarPrevisao={tirarPrevisao} gravarJornada={gravarJornada} mudarHorario={mudarHorario} />
@@ -910,7 +942,7 @@ export function ConferenciaLegal({ dia, participacao = {} }) {
 // ---------------------------------------------------------------------------
 // Uma pessoa no dia
 // ---------------------------------------------------------------------------
-function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, semDoc, onCompletar, gravarPrevisao, tirarPrevisao, gravarJornada, mudarHorario }) {
+function LinhaPessoa({ p, dia, turno, treino, liberarTreino, ajustes, cal, prev, presencas, editavel, semDoc, onCompletar, gravarPrevisao, tirarPrevisao, gravarJornada, mudarHorario }) {
   const daJornada = jornadaAtiva(p);
   const plano = daJornada ? planoDoDia(p, dia, ajustes, cal) : null;
   const linha = prev[`${p.id}|${dia}`];
@@ -921,7 +953,10 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
     setH({ entrada: hhmm(turno.e), intervalo_inicio: turno.i1 != null ? hhmm(turno.i1) : "", intervalo_fim: turno.i2 != null ? hhmm(turno.i2) : "", saida: hhmm(turno.s) });
   }, [turno, linha]);
 
+  const travado = treino?.estado === "falta" && treino.exigir;
   const marcar = async () => {
+    // Para pôr na escala sem o treino, só com liberação. Tirar é livre.
+    if (!marcado && travado && !(await liberarTreino(p, dia))) return;
     if (daJornada) { await gravarJornada(p, dia, { folga: !plano.folga ? true : false }); return; }
     if (marcado) { await tirarPrevisao(p, dia); return; }
     // Horário inicial: o da última noite que a pessoa trabalhou, ou o padrão.
@@ -953,6 +988,9 @@ function LinhaPessoa({ p, dia, turno, ajustes, cal, prev, presencas, editavel, s
           {daJornada && plano?.folga && !plano.fechado && <span style={{ ...pill, background: "#E8E2D2", color: "#5F5E5A", fontSize: 9.5 }}>folga na Jornada</span>}
           {turno?.papel && p.papel && turno.papel !== p.papel && <span style={{ ...pill, background: "#E6F0FA", color: "#185FA5", fontSize: 9.5 }}>cadastro: {PAPEL_LABEL[p.papel] || p.papel}</span>}
           <span style={pequeno}>{PAPEL_LABEL[turno?.papel || p.papel] || p.papel || "sem setor no cadastro"} ·{VINCULO[p.tipo_contrato] || p.tipo_contrato}{daJornada ? " · horário da Jornada" : ""}</span>
+          {treino?.estado === "falta" && <span style={{ ...pill, ...(travado ? COR.alto : COR.medio) }}>sem treino</span>}
+          {treino?.estado === "liberado" && <span title={treino.motivo} style={{ ...pill, ...COR.az }}>treino: liberado hoje</span>}
+          {travado && marcado && editavel && <button onClick={() => liberarTreino(p, dia)} style={{ ...btn, padding: "2px 8px", fontSize: 11 }}>Liberar só hoje</button>}
           {turno && !turno.semHorario && <span style={{ marginLeft: "auto", fontWeight: 700, color: corHoras }}>{horas(turno.trabalhado)}</span>}
         </div>
         {marcado && h && (
