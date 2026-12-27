@@ -15,6 +15,7 @@ import GenteGestao from "./modules/GenteGestao";
 import Desempenho from "./modules/Desempenho";
 import Crm from "./modules/Crm";
 import Ponto from "./modules/Ponto";
+import PontoBater from "./modules/PontoBater";
 import Treinamentos from "./modules/Treinamentos";
 // O Painel da gerente virou uma aba do Placar (o Placar importa ele).
 import Placar from "./modules/Placar";
@@ -86,6 +87,15 @@ function escreverRota(tela, sub, sub2) {
   if (window.location.hash !== novo) {
     window.history.replaceState(null, "", novo);
   }
+}
+
+// A pessoa só tem "Bater ponto" e mais nada? (cargo Cartão de ponto)
+function soBatePonto(permissoes) {
+  if (!permissoes || permissoes.admin) return false;
+  const liberadas = Object.entries(permissoes.mapa || {})
+    .filter(([, nivel]) => nivel === "ver" || nivel === "editar")
+    .map(([chave]) => chave);
+  return liberadas.length === 1 && liberadas[0] === "ponto.bater";
 }
 
 export default function App() {
@@ -237,6 +247,17 @@ export default function App() {
   }
   if (tela === "aguardando" || (perfil && perfil.status !== "aprovado")) {
     return <TelaAguardando perfil={perfil} onSair={sair} />;
+  }
+  // Conta do tablet: só bate ponto. Abre direto na câmera, sem tela inicial,
+  // qualquer que seja o endereço. Sair pergunta antes, para um toque sem
+  // querer não derrubar o tablet no meio da noite.
+  if (soBatePonto(permissoes)) {
+    return (
+      <PontoBater
+        sairDaConta
+        onSair={() => { if (window.confirm("Sair da conta deste tablet? Para voltar vai precisar do e-mail e da senha.")) sair(); }}
+      />
+    );
   }
   if (tela === "permissoes") {
     // Só administrador entra aqui. A checagem existe mesmo com o card
@@ -567,6 +588,8 @@ const CARGOS_CADASTRO = [
   { valor: "bar", rotulo: "Bar" },
   { valor: "cozinha", rotulo: "Cozinha" },
   { valor: "caixa", rotulo: "Caixa" },
+  // A conta que fica aberta no tablet (migração 293). Só bate ponto.
+  { valor: "cartao_ponto", rotulo: "Cartão de ponto" },
 ];
 function traduzErro(msg) {
   if (/invalid login credentials/i.test(msg)) return "E-mail ou senha incorretos.";
