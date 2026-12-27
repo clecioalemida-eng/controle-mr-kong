@@ -8,7 +8,7 @@
 // Quem decide quem é a pessoa, qual é a próxima batida e que horas são é o
 // banco (migração 290). Esta tela só mostra.
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { ChevronLeft, Check } from "lucide-react";
+import { ChevronLeft, Check, LogOut } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { prepararRosto, lerRosto, abrirCamera, tirarFoto, guardarFoto, flagrarPin } from "../lib/rosto";
 
@@ -26,7 +26,8 @@ const MOTIVOS = {
 const DICAS = { sem_rosto: "Centralize o rosto", varios: "Uma pessoa por vez", longe: "Chegue mais perto", ok: "Reconhecendo…" };
 const horas = (m) => (m == null ? "" : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`);
 
-export default function PontoBater({ onSair }) {
+// sairDaConta: na conta do tablet não há tela anterior; o botão vira "Sair".
+export default function PontoBater({ onSair, sairDaConta = false }) {
   const video = useRef(null);
   const [passo, setPasso] = useState("camera"); // camera | confirma | pin | feito
   const passoRef = useRef("camera");
@@ -183,8 +184,9 @@ export default function PontoBater({ onSair }) {
       <style>{CSS}</style>
       <div className="ponto-camera">
         <div className="ponto-topo">
-          <button onClick={onSair} className="ponto-sair" aria-label="Sair da tela de ponto"><ChevronLeft size={22} /></button>
+          {!sairDaConta && <button onClick={onSair} className="ponto-sair" aria-label="Sair da tela de ponto"><ChevronLeft size={22} /></button>}
           <span>{data}</span>
+          {sairDaConta && <button onClick={onSair} className="ponto-sair ponto-sair-conta"><LogOut size={18} /> Sair</button>}
         </div>
         <div className={`ponto-oval ${passo === "confirma" || passo === "feito" ? "certo" : ""}`}>
           <video ref={video} playsInline muted autoPlay />
@@ -282,6 +284,7 @@ const CSS = `
 .ponto-camera{flex:0 0 45%;background:#C72B2E;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:16px;padding:24px;min-height:0}
 .ponto-topo{width:100%;display:flex;align-items:center;justify-content:space-between;font-size:17px;gap:12px}
 .ponto-sair{width:44px;height:44px;border:0;border-radius:10px;background:#A32224;color:#fff;display:flex;align-items:center;justify-content:center}
+.ponto-sair-conta{width:auto;padding:0 14px;gap:8px;font-size:16px;font-weight:700}
 .ponto-oval{flex:0 1 auto;height:min(56vh,440px);aspect-ratio:3/4;border-radius:50%;overflow:hidden;border:6px solid #F3C770;background:#7E1B1D;min-height:0}
 .ponto-oval.certo{border-color:#fff}
 .ponto-oval video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:block}
