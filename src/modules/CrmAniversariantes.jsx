@@ -279,7 +279,7 @@ export default function CrmAniversariantes({ onVerLista, onAbrirConversa }) {
             🎂 {NomeMes} é mês de festa: {dados.doMes.length} aniversariante{dados.doMes.length === 1 ? "" : "s"}
           </div>
           <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 2 }}>
-            Promoção NIVER: 4 pessoas comendo lanche, o lanche do aniversariante sai de graça.
+            Promoção NIVER: trazendo 5 acompanhantes, o hambúrguer do aniversariante sai de graça.
           </div>
         </div>
         <button onClick={recolher} style={{ ...btnClaro, position: "relative", zIndex: 1 }}>
