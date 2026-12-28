@@ -34,6 +34,10 @@ function porNome(a, b) {
   return String(a?.nome || "").localeCompare(String(b?.nome || ""), "pt-BR", { sensitivity: "base" });
 }
 
+// O banco responde em inglês quando o nome já existe.
+const mensagemDoCargo = (error, nome) => (error.code === "23505" || /cargos_nome_key/.test(error.message)
+  ? `Já existe um cargo chamado "${nome}". Abra ele na lista para mudar as permissões.` : error.message);
+
 export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou }) {
   // Pessoa cujos acessos estão abertos. Fica aqui em cima, no mesmo
   // nível de cargoAberto, porque as duas são "sub-telas" da mesma tela.
@@ -82,7 +86,7 @@ export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou })
     const nome = novoCargo.trim();
     if (!nome) return;
     const { error } = await supabase.from("cargos").insert({ nome });
-    if (error) { setErro(error.message); return; }
+    if (error) { setErro(mensagemDoCargo(error, nome)); return; }
     setNovoCargo(""); setCriandoCargo(false);
     carregar();
   };
@@ -90,7 +94,7 @@ export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou })
     const nome = nomeEdit.trim();
     if (!nome) { setRenomeando(null); return; }
     const { error } = await supabase.from("cargos").update({ nome }).eq("id", c.id);
-    if (error) { setErro(error.message); return; }
+    if (error) { setErro(mensagemDoCargo(error, nome)); return; }
     setRenomeando(null);
     carregar();
   };
@@ -278,7 +282,7 @@ export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou })
                       </>
                     ) : (
                       <>
-                        <button onClick={() => setCargoAberto(c.id)} style={{ background: "none", border: "none", padding: 0, textAlign: "left", flex: 1, minWidth: 0, cursor: "pointer" }}>
+                        <button onClick={() => { setErro(""); setCargoAberto(c.id); }} style={{ background: "none", border: "none", padding: 0, textAlign: "left", flex: 1, minWidth: 0, cursor: "pointer" }}>
                           <div style={{ fontSize: 13.5, fontWeight: 600, color: "#22231F", display: "flex", alignItems: "center", gap: 6 }}>
                             {c.protegido && <Lock size={12} color="#8A6A0F" />}
                             {c.nome}
@@ -294,7 +298,7 @@ export default function Permissoes({ abaInicial = "cargos", onVoltar, onMudou })
                             <button onClick={() => excluirCargo(c)} style={{ ...ghostIconBtn, color: "#C4432B" }} aria-label="Excluir"><Trash2 size={14} /></button>
                           </>
                         )}
-                        <button onClick={() => setCargoAberto(c.id)} style={ghostIconBtn} aria-label="Abrir permissões"><ChevronRight size={16} /></button>
+                        <button onClick={() => { setErro(""); setCargoAberto(c.id); }} style={ghostIconBtn} aria-label="Abrir permissões"><ChevronRight size={16} /></button>
                       </>
                     )}
                   </div>

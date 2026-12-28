@@ -47,7 +47,9 @@ export const CATALOGO = [
   },
   // Treinamentos (migração 292). "ver" consulta as notas; "editar" manda o
   // link, inclui motoboy e dá treino extra. As regras são do administrador.
-  { chave: "treinamentos",    nome: "Treinamentos" },
+  { chave: "treinamentos",    nome: "Treinamentos (notas da equipe toda)" },
+  // Só o próprio treino (migração 294). É o que a equipe recebe.
+  { chave: "meutreino",       nome: "Meu treino (só o da própria pessoa)" },
   {
     chave: "financeiro",
     nome: "Financeiro",

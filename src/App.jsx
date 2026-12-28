@@ -17,6 +17,7 @@ import Crm from "./modules/Crm";
 import Ponto from "./modules/Ponto";
 import PontoBater from "./modules/PontoBater";
 import Treinamentos from "./modules/Treinamentos";
+import MeuTreino from "./modules/MeuTreino";
 // O Painel da gerente virou uma aba do Placar (o Placar importa ele).
 import Placar from "./modules/Placar";
 // Mapa: chave do módulo (banco) -> componente React que o renderiza.
@@ -62,6 +63,7 @@ const COMPONENTES_MODULO = {
   crm: Crm,
   ponto: Ponto,
   treinamentos: Treinamentos,
+  meutreino: MeuTreino,
   // Chave antiga "gerente": o endereço #gerente e a permissão continuam.
   gerente: Placar,
 };
@@ -191,6 +193,8 @@ export default function App() {
     setPermissoes(perms);
     const { data: todosModulos } = await supabase.from("modulos").select("*").order("nome");
     setModulos((todosModulos || []).filter((m) => podeVer(perms, m.chave)
+      // Administrador não treina: o cartão é de quem faz parte da equipe.
+      && !(m.chave === "meutreino" && perfil.is_admin)
       // O cartão Desempenho some para quem vê o Placar: está em Placar → Cozinha.
       && !(m.chave === "desempenho" && (perfil.is_admin || podeVer(perms, "gerente")))));
     setCarregandoModulos(false);

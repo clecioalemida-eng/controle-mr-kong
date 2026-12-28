@@ -417,4 +417,6 @@ for(const k in TREINOS){const t=TREINOS[k];t.d=DES[k]||lanche(t.k);if(DES[k])t.f
 const COM_COLA=['garcom','caixa'];
 const nomeTreino=k=>TREINOS[k]?.n||k;
 
-export { TREINOS, B, NOME, PROMO, COLA, COM_COLA, lanche, reais, nomeTreino };
+// Os da segunda linha são usados por faixas.js.
+export { TREINOS, B, NOME, PROMO, COLA, COM_COLA, lanche, reais, nomeTreino,
+  DES, q, ordem, monta, linhaCard, passos, fala };

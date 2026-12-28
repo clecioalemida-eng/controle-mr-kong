@@ -4,15 +4,17 @@
 // no celular da equipe (TreinoPublico) e na revisão da gestão
 // (Treinamentos).
 //
-// O conteúdo mora em src/lib/treinos.js. A nota que vale é a que o banco
+// O conteúdo mora em src/lib/treinos.js e, o das faixas, em
+// src/lib/faixas.js (um treino de faixa tem uma fase só). A nota que vale é a que o banco
 // calcula: aqui só vai o número de acertos de primeira.
 import React, { useState, useEffect, useRef } from "react";
-import { TREINOS, B, NOME, PROMO, COLA, COM_COLA, lanche, reais } from "../lib/treinos";
+import { B, NOME, PROMO, COLA, COM_COLA, lanche, reais } from "../lib/treinos";
+import { treinoDe } from "../lib/faixas";
+import Ouvir from "./Ouvir";
 
-const PASSA = 70;
 const cap = (t) => ({ dangerouslySetInnerHTML: { __html: t } }); // só texto escrito em treinos.js
 
-function misturar(lista) {
+export function misturar(lista) {
   const a = [...lista];
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
@@ -21,6 +23,7 @@ function misturar(lista) {
 function preparar(q) {
   const n = { ...q };
   if (n.o) { const m = misturar(n.o.map((_, i) => i)); n.w = m.indexOf(q.w); n.o = m.map((i) => q.o[i]); }
+  if (n.t === "fig") { const m = misturar(n.f.map((_, i) => i)); n.w = m.indexOf(q.w); n.f = m.map((i) => q.f[i]); }
   if (n.t === "ordem") { do { n.m = misturar(n.l); } while (n.m.every((x, i) => x === n.l[i])); }
   if (n.t === "escolhe") n.m = misturar([...n.certo, ...n.ex]);
   return n;
@@ -32,8 +35,10 @@ function diaDaNoite() { const d = new Date(); d.setHours(d.getHours() - 5); retu
 // notas: { [fase]: melhor nota }. aoTerminar(fase, acertos) grava e devolve
 // { nota } — ou lança erro, e a tela oferece tentar de novo.
 export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, aoSair, rotuloSair }) {
-  const T = TREINOS[treino];
-  const [v, setV] = useState("casa"); // casa | aula | jogar | fim | cracha | cola
+  const T = treinoDe(treino);
+  const PASSA = T.min || 70;
+  const deFaixa = !!T.faixa; // abre direto na aula e volta para a escada
+  const [v, setV] = useState(deFaixa ? "aula" : "casa"); // casa | aula | jogar | fim | cracha | cola
   const [f, setF] = useState(0);
   const [c, setC] = useState(0);
   const [fila, setFila] = useState([]);
@@ -44,6 +49,7 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
   const [conta, setConta] = useState(0);
   const [envio, setEnvio] = useState({ estado: "ok" }); // enviando | erro | ok
   const tela = useRef(null);
+  const cartao = useRef(null);
 
   useEffect(() => {
     if (document.getElementById("letras-treino")) return;
@@ -67,6 +73,7 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
   const final = Math.round(fases.reduce((a, _, n) => a + (notas[n] || 0), 0) / fases.length);
   const desenho = (x) => x.des || lanche(x.k);
 
+  const casa = () => (deFaixa ? aoSair() : setV("casa"));
   const abrirFase = (n) => { setF(n); setC(0); setV("aula"); };
   const comecar = () => { setFila(fase.qs.map(preparar)); setI(0); setAcertos(0); setR(null); setSel([]); setConta(0); setV("jogar"); };
   const marcar = (ok, escolhida) => {
@@ -88,7 +95,7 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
 
   const cabeca = (feito, total) => (
     <>
-      <div className="top"><span>{fase.n}</span><button className="ghost" onClick={() => setV("casa")}>Sair</button></div>
+      <div className="top"><span>{fase.n}</span><button className="ghost" onClick={casa}>Sair</button></div>
       <div className="bar"><i style={{ width: `${Math.round((feito / total) * 100)}%` }} /></div>
     </>
   );
@@ -130,7 +137,8 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
     corpo = (
       <>
         {cabeca(c, totalPassos)}
-        <section key={`${f}-${c}`} className="card pop" {...cap(fase.cards[c])} />
+        <Ouvir alvo={cartao} chave={`a${f}-${c}`} />
+        <section ref={cartao} key={`${f}-${c}`} className="card pop" {...cap(fase.cards[c])} />
         <div className="act">
           {c > 0 && <button className="ghost" onClick={() => setC(c - 1)}>Voltar</button>}
           <button className="big" onClick={() => (ultimo ? comecar() : setC(c + 1))}>{ultimo ? (fase.vivo ? "Começar" : "Ir para o desafio") : "Próximo"}</button>
@@ -165,9 +173,15 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
         {fase.vivo && (
           <div className="conta"><span>{fase.vivo === "conta" ? "Conta da mesa 7" : "Situações resolvidas"}</span><b>{fase.vivo === "conta" ? reais(conta) : `${acertos} de ${fase.qs.length}`}</b></div>
         )}
-        <section key={i} className="card pop">
+        <Ouvir alvo={cartao} chave={`q${i}-${r ? 1 : 0}`} so={r ? ".res" : undefined} />
+        <section ref={cartao} key={i} className="card pop">
           {Q.rev && <p style={{ color: "#1f6b45", fontWeight: 700, marginBottom: 6 }}>Revisão: essa você errou antes</p>}
           {Q.t === "quiz" && <><h2 className="m">{Q.p}</h2>{opcoes(Q.o)}</>}
+          {Q.t === "fig" && (
+            <><h2 className="m">{Q.p}</h2><div className="figs">{Q.f.map((k, n) => (
+              <button key={k} className={`op ${cor(n)}`} disabled={!!r} onClick={() => marcar(n === Q.w, n)}><span {...cap(lanche(B[k].c))} />{B[k].n}</button>
+            ))}</div></>
+          )}
           {Q.t === "mesa" && <><h2 className="m">O que você faz?</h2><p className="cli">{Q.c}</p>{opcoes(Q.o)}</>}
           {Q.t === "lado" && (
             <>{Q.k && <div {...cap(lanche(B[Q.k].c, "pic"))} />}<h2 style={{ textAlign: "center" }}>{Q.h}</h2><div className="lados">{opcoes(Q.l)}</div></>
@@ -197,7 +211,7 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
           )}
           {r && (
             <>
-              <div className={`res ${r.ok ? "" : "no"}`} role="status"><b>{r.ok ? "Boa!" : "Quase."}</b>{!r.ok && Q.o ? "O melhor ficou em verde. " : ""}{Q.x}</div>
+              <div className={`res ${r.ok ? "" : "no"}`} role="status"><b>{r.ok ? "Boa!" : "Quase."}</b>{!r.ok && (Q.o || Q.f) ? "O melhor ficou em verde. " : ""}{Q.x}</div>
               <button className="big seguir" style={{ marginTop: 14 }} onClick={seguir}>Continuar</button>
             </>
           )}
@@ -214,10 +228,10 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
       <>
         <section className="card cracha pop">
           <div {...cap(desenho(fase))} />
-          <h2>{ok ? "Fase vencida!" : "Faltou pouco"}</h2>
+          <h2>{ok ? (deFaixa ? "Treino feito!" : "Fase vencida!") : "Faltou pouco"}</h2>
           <p>Você acertou <b>{acertos} de {fase.qs.length}</b> de primeira.</p>
           {fase.vivo === "conta" && <p>Sua mesa fechou em <b>{reais(conta)}</b>. {conta >= 169.9 ? "Sem oferecer a batata e a sobremesa, seriam R$ 122,96." : "A mesa completa chegaria a R$ 169,94."}</p>}
-          {!ok && <p>Você precisa de 70% para avançar. Reveja os cartões e tente de novo.</p>}
+          {!ok && <p>Você precisa de {PASSA}% para {deFaixa ? "passar" : "avançar"}. Reveja os cartões e tente de novo.</p>}
           {envio.estado === "erro" && <div className="res no" role="alert"><b>A nota ainda não foi salva.</b>{envio.texto}</div>}
         </section>
         <div className="act">
@@ -225,9 +239,9 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
             : envio.estado === "enviando" ? <button className="big" disabled>Salvando a nota…</button>
               : (
                 <>
-                  {ok && <button className="ghost" onClick={() => setV("casa")}>Início</button>}
-                  <button className="big" onClick={() => (!ok ? abrirFase(f) : todas ? setV("cracha") : ultima ? setV("casa") : abrirFase(f + 1))}>
-                    {!ok ? "Tentar de novo" : todas ? "Ver a nota final" : ultima ? "Voltar às fases" : "Próxima fase"}
+                  {ok && !deFaixa && <button className="ghost" onClick={casa}>Início</button>}
+                  <button className="big" onClick={() => (ok && deFaixa ? aoSair() : !ok ? abrirFase(f) : todas ? setV("cracha") : ultima ? setV("casa") : abrirFase(f + 1))}>
+                    {!ok ? "Tentar de novo" : deFaixa ? (revisar ? "Voltar" : "Ver a minha faixa") : todas ? "Ver a nota final" : ultima ? "Voltar às fases" : "Próxima fase"}
                   </button>
                 </>
               )}
@@ -247,7 +261,7 @@ export default function TreinoJogo({ treino, notas, aoTerminar, nome, revisar, a
           <ul className="ing" style={{ justifyContent: "center" }}>{fases.map((x, n) => <li key={n}>{x.n}: <b>{notas[n]}%</b></li>)}</ul>
         </section>
         <p style={{ margin: "16px 0", textAlign: "center" }}>{revisar ? "Este é só o seu teste. Não entra na lista da equipe." : "A gerente já recebeu a sua nota no painel."}</p>
-        <button className="big" onClick={() => setV("casa")}>Concluir</button>
+        <button className="big" onClick={() => (aoSair && !revisar ? aoSair() : setV("casa"))}>{aoSair && !revisar ? "Ver a minha faixa" : "Concluir"}</button>
       </>
     );
   }
@@ -277,7 +291,7 @@ function Cola({ aoVoltar }) {
   );
 }
 
-const CSS = `
+export const CSS = `
 .tk{--cream:#fff6e6;--leaf:#1f6b45;--ched:#ffc23d;min-height:100vh;min-height:100dvh;background:#b9232b;color:var(--cream);font:16px/1.5 Rubik,'Inter',system-ui,sans-serif;-webkit-text-size-adjust:100%}
 .tk-meio{max-width:640px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px max(48px,env(safe-area-inset-bottom))}
 .tk *{box-sizing:border-box;min-width:0}
@@ -362,5 +376,15 @@ const CSS = `
 .tk .hoje{background:var(--ched);color:#34140f;border-radius:18px;padding:14px 18px;margin:12px 0}
 .tk .hoje b{display:block;font:400 22px/1.2 "Lilita One",Rubik,sans-serif}
 .tk input{width:100%;min-height:48px;border:2px solid var(--line);border-radius:14px;padding:0 14px;background:#fff;color:#34140f}
+/* ouvir, desenhos para escolher e faixas */
+.tk .ouvir{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.tk .ouvir button{display:inline-flex;align-items:center;gap:8px;background:#1f6b45;color:#fff;font-weight:700;padding:0 18px}
+.tk .ouvir label{display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.tk .ouvir input{width:22px;min-height:22px;height:22px;accent-color:#1f6b45}
+.tk .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:10px}
+.tk .figs .op{text-align:center;font-weight:700}
+.tk .figs svg{display:block;width:100%;height:96px;margin-bottom:4px}
+.tk .kong{display:block;height:230px;width:auto;margin:0 auto 8px;max-width:100%;object-fit:contain}
+.tk .fx{width:84px;height:30px;flex:none}
 @media (prefers-reduced-motion:reduce){.tk *{animation:none!important;transition:none!important}}
 `;
