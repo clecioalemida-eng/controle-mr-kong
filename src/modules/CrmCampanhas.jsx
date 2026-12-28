@@ -34,7 +34,7 @@ const SEGMENTOS = [
     texto: "Oi, {nome}! Faz tempo que o {favorito} não sai daqui pra você 🐒 Até quinta, pedido a partir de R$ 50 leva *batata M de presente* com o cupom SAUDADE." },
   { chave: "aniversario_mes", nome: "Aniversariantes", desc: "fazem aniversário este mês", fundo: "#F3E6F7", cor: "#6A2C7A",
     ideia: "Niver: 5 acompanhantes, o seu é grátis",
-    texto: "Oi, {nome}! A selva inteira sabe que esse mês é seu aniversário 🎉 Vem comemorar com a galera: trazendo 5 acompanhantes, *o seu hambúrguer sai de graça*. Com 1 a 4, ele sai com *50% de desconto*. Vale o mês inteiro, é só falar o cupom NIVER." },
+    texto: "Oi, {nome}! A selva inteira sabe que esse mês é seu aniversário 🎉 Vem comemorar com a galera: trazendo 5 acompanhantes, cada um pedindo o seu lanche, *o seu hambúrguer sai de graça*. Com 1 a 4, ele sai com *50% de desconto*. Vale o mês inteiro, é só falar o cupom NIVER." },
   { chave: "recorrente", nome: "Recorrentes", desc: "pedem sempre", fundo: "#E0EFE3", cor: "#1F5134",
     ideia: "Pontos em dobro",
     texto: "Oi, {nome}! Essa semana todo pedido vale *pontos em dobro* no Mr. Kong 🦍 Junta mais um pouco e o próximo {favorito} sai por conta dos pontos." },

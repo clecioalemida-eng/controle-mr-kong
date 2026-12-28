@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
   ChevronLeft, Loader2, AlertTriangle, RefreshCw, Search, Users, Megaphone,
-  MessageCircle, ChevronDown, ChevronUp, CheckCircle2, XCircle, Phone, GraduationCap, Download, Cake,
+  MessageCircle, ChevronDown, ChevronUp, CheckCircle2, XCircle, Phone, GraduationCap, Download, Cake, BarChart3,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { podeEditar } from "../lib/permissoes";
@@ -9,6 +9,7 @@ import CrmAtendimento from "./CrmAtendimento";
 import CrmAgente from "./CrmAgente";
 import CrmCampanhas from "./CrmCampanhas";
 import CrmParabens from "./CrmParabens";
+import CrmResultados from "./CrmResultados";
 import { PlacarClientes } from "./Placar";
 import CrmAniversariantes from "./CrmAniversariantes";
 
@@ -28,6 +29,9 @@ import CrmAniversariantes from "./CrmAniversariantes";
 //
 // Parabéns automático: migração 285 + Edge Function crm-campanhas. Fica em
 // CrmParabens.jsx.
+//
+// Resultados: custo e retorno de cada mensagem (migração 298). Fica em
+// CrmResultados.jsx.
 // ---------------------------------------------------------------------------
 
 const ABAS = [
@@ -36,6 +40,7 @@ const ABAS = [
   { chave: "agente", label: "Treinar o agente", icone: GraduationCap },
   { chave: "campanhas", label: "Campanhas", icone: Megaphone },
   { chave: "parabens", label: "Parabéns", icone: Cake },
+  { chave: "resultados", label: "Resultados", icone: BarChart3 },
 ];
 
 // Mês de hoje em Rio Verde, para o filtro de aniversariantes (migração 131
@@ -128,6 +133,13 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
     setAba(chave);
   };
 
+  const abrirConversa = (id) => {
+    setConversaParaAbrir(id);
+    setFiltroClientes(null);
+    setVisita((v) => v + 1);
+    setAba("atendimento");
+  };
+
   return (
     <div style={pageStyle}>
       <div className="app-shell">
@@ -143,12 +155,7 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
             setVisita((v) => v + 1);
             setAba("clientes");
           }}
-          onAbrirConversa={(id) => {
-            setConversaParaAbrir(id);
-            setFiltroClientes(null);
-            setVisita((v) => v + 1);
-            setAba("atendimento");
-          }}
+          onAbrirConversa={abrirConversa}
         />
 
         <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
@@ -168,6 +175,7 @@ export default function Crm({ onVoltar, permissoes, perfil }) {
         )}
         {aba === "campanhas" && <CrmCampanhas permissoes={permissoes} />}
         {aba === "parabens" && <CrmParabens permissoes={permissoes} />}
+        {aba === "resultados" && <CrmResultados onAbrirConversa={abrirConversa} />}
         {aba === "atendimento" && (
           <CrmAtendimento key={`atendimento-${visita}`} permissoes={permissoes} conversaInicialId={conversaParaAbrir} />
         )}
