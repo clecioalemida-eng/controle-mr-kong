@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   ChevronLeft, AlertTriangle, CheckCircle2, Clock, Copy, TrendingUp, TrendingDown,
 } from "lucide-react";
@@ -93,6 +93,22 @@ function somarDiasStr(dateStr, n) {
 const NOMES_MES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho",
   "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 
+// Quem concluiu e a que horas, para as telas de relatório (27/12/2026).
+// "HUSSIONO Torres" vira "Hussiono"; a hora é sempre a de Brasília.
+function primeiroNome(nome) {
+  const p = String(nome || "").trim().split(/\s+/)[0];
+  return p ? p[0].toUpperCase() + p.slice(1).toLowerCase() : "Sem nome";
+}
+function horaFeito(ts) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("pt-BR", {
+    hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo",
+  }).replace(":", "h");
+}
+function quemEQuando(s, separador = " · ") {
+  return [primeiroNome(s.responsavel), horaFeito(s.quando)].filter(Boolean).join(separador);
+}
+
 async function carregarVendasDoDia(dia) {
   const { data, error } = await supabase.rpc("relatorio_vendas", { p_dia: dia });
   if (error) {
@@ -143,18 +159,29 @@ function montarTextoRelatorio({ dia, vendas, statusDia, alertas, deptKeys, previ
   }
   let completos = 0;
   let totalEtapas = 0;
-  const pendentes = [];
+  const feitos = { abertura: [], fechamento: [] };
+  const faltando = { abertura: [], fechamento: [] };
   deptKeys.forEach((k) => {
     TURNOS.forEach((etapa) => {
       const st = statusDia[`${k}:${etapa}`];
       if (!st || !st.total) return;
       totalEtapas += 1;
-      if (st.ok) completos += 1;
-      else pendentes.push(`${aparenciaDe(k).label} ${etapa === "abertura" ? "abert." : "fech."}`);
+      const setor = aparenciaDe(k).label;
+      if (st.ok) {
+        completos += 1;
+        feitos[etapa].push(`• ${setor}: ${quemEQuando(st, ", ")}`);
+      } else faltando[etapa].push(setor);
     });
   });
   linhas.push(`✅ *Checklist:* ${completos} de ${totalEtapas} completos`);
-  if (pendentes.length) linhas.push(`⏳ Pendentes: ${pendentes.join(", ")}`);
+  if (feitos.abertura.length) linhas.push("", "*Quem fez a abertura*", ...feitos.abertura);
+  if (feitos.fechamento.length) linhas.push("", "*Quem fez o fechamento*", ...feitos.fechamento);
+  if (faltando.abertura.length || faltando.fechamento.length) {
+    linhas.push("", "⏳ *Não feito*");
+    if (faltando.abertura.length) linhas.push(`Abertura: ${faltando.abertura.join(", ")}`);
+    if (faltando.fechamento.length) linhas.push(`Fechamento: ${faltando.fechamento.join(", ")}`);
+  }
+  linhas.push("");
   if (alertas.length) {
     linhas.push(`⚠️ ${alertas.length} não conformidade${alertas.length > 1 ? "s" : ""}:`);
     alertas.forEach((a) => linhas.push(`• ${a.dept} · ${a.item}${a.responsavel ? ` (${a.responsavel})` : ""}`));
@@ -770,18 +797,28 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
     return () => { vivo = false; };
   }, [dia]);
 
-  const carregarChecklist = useCallback(async (d) => {
-    setCarregandoCheck(true);
-    setCheckErro("");
+  // `silencioso` é a atualização sozinha: não pisca "Carregando…" e, se a
+  // internet falhar, mantém na tela o que já estava.
+  const vezCheck = useRef(0);
+  const carregarChecklist = useCallback(async (d, silencioso = false) => {
+    vezCheck.current += 1;
+    const vez = vezCheck.current;
+    if (!silencioso) {
+      setCarregandoCheck(true);
+      setCheckErro("");
+    }
     const [itensR, regsR] = await Promise.all([
       supabase.from("checklist_itens").select("departamento, turno").eq("ativo", true),
       supabase.from(TABELA_CHECKLIST).select("*").eq("dia_operacional", d),
     ]);
+    if (vez !== vezCheck.current) return; // já saiu outra leitura depois desta
     setCarregandoCheck(false);
     if (itensR.error || regsR.error) {
+      if (silencioso) return;
       setCheckErro("Não deu para ler o checklist: " + (itensR.error || regsR.error).message);
       return;
     }
+    setCheckErro("");
     const totais = {};
     (itensR.data || []).forEach((i) => {
       const k = `${i.departamento}:${i.turno}`;
@@ -796,7 +833,14 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
     (regsR.data || []).forEach((row) => {
       const total = totais[`${row.departamento}:${row.etapa}`] || 0;
       const entries = Object.entries(row.itens || {});
-      status[`${row.departamento}:${row.etapa}`] = { preenchido: entries.length, total, ok: entries.length === total && total > 0 };
+      status[`${row.departamento}:${row.etapa}`] = { 
+        preenchido: entries.length, total,
+        // O checklist só é gravado aqui quando a pessoa conclui, com tudo
+        // marcado. Não compara com a lista de hoje: mudar um item depois
+        // não pode transformar em "não feito" o que já foi feito.
+        ok: entries.length > 0,
+        responsavel: row.responsavel, quando: row.completado_em,
+      };
       entries.forEach(([item, st]) => {
         if (st === "nao_conforme") novos.push({ dept: aparenciaDe(row.departamento).label, etapa: row.etapa, item, responsavel: row.responsavel });
       });
@@ -807,6 +851,16 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
   }, []);
 
   useEffect(() => { carregarChecklist(dia); }, [dia, carregarChecklist]);
+
+  // Atualiza sozinho: a cada minuto e quando a pessoa volta para a tela.
+  // Antes lia só ao abrir, e quem concluía depois continuava como pendente.
+  useEffect(() => {
+    if (aba !== "dia") return undefined;
+    const atualizar = () => { if (!document.hidden) carregarChecklist(dia, true); };
+    const t = setInterval(atualizar, 60000);
+    document.addEventListener("visibilitychange", atualizar);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", atualizar); };
+  }, [aba, dia, carregarChecklist]);
 
   const pronto = !carregandoVendas && !carregandoCheck;
   const texto = pronto ? montarTextoRelatorio({ dia, vendas, statusDia, alertas, deptKeys, previsaoMes }) : "";
@@ -896,19 +950,20 @@ export default function Comercial({ onVoltar, perfil, permissoes, abaInicial, su
           ) : (
             <div style={cardStyle}>
               {deptKeys.map((k) => (
-                <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "7px 0", borderBottom: "1px solid #EFE9DA", fontSize: 13 }}>
-                  <span style={{ fontWeight: 600, color: "#22231F" }}>{aparenciaDe(k).label}</span>
-                  <span style={{ display: "flex", gap: 12 }}>
-                    {TURNOS.map((t) => {
-                      const s = statusDia[`${k}:${t}`] || { preenchido: 0, total: 0, ok: false };
-                      if (!s.total) return null;
-                      return (
-                        <span key={t} style={{ display: "flex", alignItems: "center", gap: 4, color: s.ok ? "#2F8F5B" : "#8A6A0F" }}>
-                          {t === "abertura" ? "Abert." : "Fech."} {s.ok ? <CheckCircle2 size={14} /> : <><Clock size={14} /> {s.preenchido}/{s.total}</>}
+                <div key={k} style={{ padding: "9px 0", borderBottom: "1px solid #EFE9DA", fontSize: 13 }}>
+                  <div style={{ fontWeight: 700, color: "#22231F" }}>{aparenciaDe(k).label}</div>
+                  {TURNOS.map((t) => {
+                    const s = statusDia[`${k}:${t}`];
+                    if (!s || !s.total) return null;
+                    return (
+                      <div key={t} style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 4 }}>
+                        <span style={{ color: "#5C5A4E" }}>{t === "abertura" ? "Abertura" : "Fechamento"}</span>
+                        <span style={{ display: "flex", alignItems: "center", gap: 5, fontWeight: 600, color: s.ok ? "#2F8F5B" : "#8A6A0F" }}>
+                          {s.ok ? <><CheckCircle2 size={14} /> {quemEQuando(s)}</> : <><Clock size={14} /> não feito</>}
                         </span>
-                      );
-                    })}
-                  </span>
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
               <div style={{ marginTop: 10, display: "grid", gap: 6 }}>

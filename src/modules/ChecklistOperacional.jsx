@@ -46,13 +46,21 @@ function chaveDoNome(nome) {
 }
 const TURNOS = ["abertura", "fechamento"];
 // ---------------------------------------------------------------------------
-// Helpers de dia operacional (17h -> 17h do dia seguinte)
+// Helpers de dia operacional
+//
+// O checklist não tem mais trava de horário (decisão do Clécio em
+// 27/12/2026): abre a qualquer hora, e a hora em que foi concluído aparece
+// no relatório. Por isso o dia do checklist vira ao MEIO-DIA: com a virada
+// às 17h, uma abertura feita às 16h50 gravaria por cima da noite anterior.
+// A contagem de estoque e a lista de compra continuam virando às 17h.
 // ---------------------------------------------------------------------------
 function pad(n) { return String(n).padStart(2, "0"); }
 function toDateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-function diaOperacional(date = new Date()) {
+const VIRADA_CHECKLIST = 12;
+const VIRADA_ESTOQUE = 17;
+function diaOperacional(virada, date = new Date()) {
   const d = new Date(date);
-  if (d.getHours() < 17) d.setDate(d.getDate() - 1);
+  if (d.getHours() < virada) d.setDate(d.getDate() - 1);
   return toDateStr(d);
 }
 function formatDiaLabel(dateStr) {
@@ -60,16 +68,20 @@ function formatDiaLabel(dateStr) {
   const dt = new Date(y, m - 1, d);
   return dt.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
 }
-// Abertura (entrada): das 17h às 20h. Fechamento (saída): das 23h30 às
-// 04h30 — a casa vai até as 04h, e meia hora de folga é para quem fecha às
-// 4h em ponto e ainda está terminando (decisão do Clécio em 05/12/2026).
-function podePreencher(etapa) {
-  const agora = new Date();
-  const h = agora.getHours();
-  const minutos = h * 60 + agora.getMinutes();
-  if (etapa === "abertura") return minutos >= 17 * 60 && minutos < 20 * 60;
-  if (etapa === "fechamento") return minutos >= 23 * 60 + 30 || minutos < 4 * 60 + 30;
-  return true;
+// Quem concluiu e a que horas, para as telas de relatório (27/12/2026).
+// "HUSSIONO Torres" vira "Hussiono"; a hora é sempre a de Brasília.
+function primeiroNome(nome) {
+  const p = String(nome || "").trim().split(/\s+/)[0];
+  return p ? p[0].toUpperCase() + p.slice(1).toLowerCase() : "Sem nome";
+}
+function horaFeito(ts) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("pt-BR", {
+    hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo",
+  }).replace(":", "h");
+}
+function quemEQuando(s, separador = " · ") {
+  return [primeiroNome(s.responsavel), horaFeito(s.quando)].filter(Boolean).join(separador);
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +147,6 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
   // "Guardado às 01:42": { quando, guardando, erro }
   const [guardado, setGuardado] = useState({ quando: null, guardando: false, erro: "" });
   const [mudou, setMudou] = useState(0); // conta os toques ainda não guardados
-  const [modoTeste, setModoTeste] = useState(false);
   const [erro, setErro] = useState("");
   const [itensDb, setItensDb] = useState({}); // departamento -> turno -> [texto, ...] (ordenado)
   const [carregandoDepts, setCarregandoDepts] = useState(true);
@@ -144,7 +155,8 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
   const [setorCompra, setSetorCompra] = useState(null);
   const [podeComprar, setPodeComprar] = useState(false);
   const isAdmin = useIsAdmin();
-  const opDate = diaOperacional();
+  const opDate = diaOperacional(VIRADA_CHECKLIST);
+  const opDateEstoque = diaOperacional(VIRADA_ESTOQUE);
   // A lista de departamentos vem daqui: quem tem item cadastrado, aparece.
   const carregarItensDb = useCallback(async () => {
     setCarregandoDepts(true);
@@ -164,11 +176,11 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
   // Se a migração 066 ainda não rodou, volta erro e o botão só não
   // mostra número — o resto do checklist não é afetado.
   const carregarEstoque = useCallback(async () => {
-    const { data } = await supabase.rpc("situacao_contagens", { p_dia: opDate });
+    const { data } = await supabase.rpc("situacao_contagens", { p_dia: opDateEstoque });
     const mapa = {};
     (data || []).forEach((r) => { mapa[r.setor] = r; });
     setEstoqueDia(mapa);
-  }, [opDate]);
+  }, [opDateEstoque]);
   useEffect(() => { carregarEstoque(); }, [carregarEstoque]);
 
   // A lista de compra é de gerente e administrador. Quem não tem acesso
@@ -348,11 +360,11 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
                     <div style={{ fontWeight: 700, fontSize: 16, color: "#22231F" }}>{dept.label}</div>
                   </div>
                   <div style={{ display: "flex", gap: 10 }}>
-                    <button style={{ ...btnSecondary, opacity: podePreencher("abertura") || modoTeste ? 1 : 0.5 }}
+                    <button style={btnSecondary}
                       onClick={() => abrirChecklist(k, "abertura")}>
                       Abertura
                     </button>
-                    <button style={{ ...btnSecondary, opacity: podePreencher("fechamento") || modoTeste ? 1 : 0.5 }}
+                    <button style={btnSecondary}
                       onClick={() => abrirChecklist(k, "fechamento")}>
                       Fechamento
                     </button>
@@ -384,10 +396,6 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
                 Nenhum cargo com checklist cadastrado ainda.{isAdmin ? " Use \"Editar checklist\" para criar o primeiro." : ""}
               </div>
             )}
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#8A8778", marginTop: 4 }}>
-              <input type="checkbox" checked={modoTeste} onChange={(e) => setModoTeste(e.target.checked)} />
-              Modo teste (ignorar horário de abertura/fechamento)
-            </label>
             {isAdmin && (
               <button onClick={() => setTela("editar")} style={{ ...btnSecondary, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 4 }}>
                 <Pencil size={14} /> Editar checklist
@@ -405,7 +413,7 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
   if (tela === "compras") {
     return (
       <ListaDeCompra
-        dia={opDate}
+        dia={opDateEstoque}
         setorInicial={setorCompra}
         onVoltar={() => setTela("home")}
       />
@@ -419,7 +427,7 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
         key={setorEstoque}
         setor={setorEstoque}
         label={dept.label}
-        dia={opDate}
+        dia={opDateEstoque}
         isAdmin={isAdmin}
         aoTrocarSetor={(k) => setSetorEstoque(k)}
         aoAbrirCompras={podeComprar ? () => { setSetorCompra(setorEstoque); setTela("compras"); } : null}
@@ -430,20 +438,12 @@ export default function ChecklistOperacional({ nomeUsuario, onVoltar }) {
 
   if (tela === "checklist") {
     const dept = aparenciaDe(deptAtual);
-    const bloqueado = !modoTeste && !podePreencher(etapaAtual);
     return (
       <Shell titulo={`${dept.label} · ${etapaAtual === "abertura" ? "Abertura" : "Fechamento"}`}
         subtitulo={formatDiaLabel(opDate)} onBack={() => setTela("home")}>
         {carregandoItem ? (
           <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8A8778", fontSize: 13 }}>
             <Loader2 size={16} /> Carregando…
-          </div>
-        ) : bloqueado ? (
-          <div style={avisoBloqueio}>
-            <Clock size={16} />
-            {etapaAtual === "abertura"
-              ? "O preenchimento de abertura só é liberado das 17h às 20h."
-              : "O preenchimento de fechamento só é liberado das 23h30 às 04h30."}
           </div>
         ) : (
           <>
@@ -2206,7 +2206,10 @@ function Dashboard({ onBack, opDateHoje, itensDb, deptKeys }) {
       status[`${row.departamento}:${row.etapa}`] = {
         preenchido: entries.length,
         total,
-        ok: entries.length === total && total > 0,
+        // Só é gravado aqui quando a pessoa conclui: mudar a lista de itens
+        // depois não transforma em pendente o que já foi feito.
+        ok: entries.length > 0,
+        responsavel: row.responsavel, quando: row.completado_em,
       };
       entries.forEach(([item, st]) => {
         if (st === "nao_conforme") {
@@ -2289,7 +2292,7 @@ function Dashboard({ onBack, opDateHoje, itensDb, deptKeys }) {
                     <div key={etapa} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", fontSize: 13 }}>
                       <span style={{ color: "#5C5A4E", textTransform: "capitalize" }}>{etapa}</span>
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span style={{ color: "#8A8778" }}>{s.preenchido}/{s.total}</span>
+                        <span style={{ color: s.ok ? "#2F8F5B" : "#8A8778", fontWeight: s.ok ? 600 : 400 }}>{s.ok ? quemEQuando(s) : "não feito"}</span>
                         {s.ok ? <CheckCircle2 size={16} color="#2F8F5B" /> : <Clock size={16} color="#C9A227" />}
                       </span>
                     </div>
