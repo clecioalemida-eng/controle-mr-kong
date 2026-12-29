@@ -82,17 +82,21 @@ export function somarDias(iso, dias) {
 // itens: as linhas de itens_documento_compra JÁ gravadas como devem entrar
 // insumos: [{ id, nome }] — para saber se o nome lido vira apelido
 // fornecedor: { id, nome }
+// pagoEm: dia em que pagou (só quando não é boleto; vazio = dia da nota)
 // competencia: "2026-11" (mês da despesa)
 // rotuloDestino: (centro) => rótulo, para a descrição da conta
 // Devolve { ok: true } ou { erro: "mensagem" }.
-export async function confirmarNota({ documento, itens, insumos, formaPagamento, vencimentoBoleto, competencia, fornecedor, rotuloDestino = (c) => c }) {
+export async function confirmarNota({ documento, itens, insumos, formaPagamento, vencimentoBoleto, pagoEm, competencia, fornecedor, rotuloDestino = (c) => c }) {
   const { data: userData } = await supabase.auth.getUser();
   const reparticao = reparticaoDe(itens);
-  for (const item of itens) {
-    // Não é insumo: não entra no estoque nem ensina apelido. O valor vai
-    // para Contas a Pagar, no centro de custo escolhido, logo abaixo.
-    if (!item.insumo_id) continue;
-    const { error: errMov } = await supabase.from("movimentacoes_estoque").insert({
+  // Não é insumo: não entra no estoque nem ensina apelido. O valor vai
+  // para Contas a Pagar, no centro de custo escolhido, logo abaixo.
+  const doEstoque = itens.filter((it) => it.insumo_id);
+  // Tudo num insert só: ou entram todos os itens, ou nenhum. Um a um, um
+  // erro no meio deixava meia nota no estoque e a segunda tentativa
+  // repetia o que já tinha entrado.
+  if (doEstoque.length > 0) {
+    const { error: errMov } = await supabase.from("movimentacoes_estoque").insert(doEstoque.map((item) => ({
       insumo_id: item.insumo_id,
       tipo: "compra",
       quantidade: item.quantidade,
@@ -101,8 +105,10 @@ export async function confirmarNota({ documento, itens, insumos, formaPagamento,
       forma_pagamento: formaPagamento,
       documento_compra_id: documento.id,
       criado_por: userData?.user?.id,
-    });
+    })));
     if (errMov) return { erro: errMov.message };
+  }
+  for (const item of doEstoque) {
     // aprende o apelido, se o nome lido for diferente do nome do insumo
     const insumoVinculado = (insumos || []).find((i) => i.id === item.insumo_id);
     if (insumoVinculado && insumoVinculado.nome.trim().toLowerCase() !== String(item.nome_lido || "").trim().toLowerCase()) {
@@ -111,15 +117,16 @@ export async function confirmarNota({ documento, itens, insumos, formaPagamento,
   }
   // O valor do cabeçalho passa a ser a soma dos itens conferidos.
   const valorConferido = round2(itens.reduce((s, it) => s + it.quantidade * it.preco_unitario, 0));
-  await supabase.from("documentos_compra").update({
+  const { error: errDoc } = await supabase.from("documentos_compra").update({
     status: "confirmado",
     confirmado_em: new Date().toISOString(),
     valor_total: valorConferido,
   }).eq("id", documento.id);
+  if (errDoc) return { erro: `Os itens entraram no estoque, mas a nota não ficou como confirmada: ${errDoc.message}. Não confirme de novo; avise quem cuida do painel.` };
   // Toda nota confirmada vira registro em Contas a Pagar — paga ou a pagar.
   const ehBoleto = formaPagamento === "boleto";
   const dataDaNota = documento.data_documento || hojeISO();
-  const vencimento = ehBoleto ? (vencimentoBoleto || dataDaNota) : dataDaNota;
+  const vencimento = ehBoleto ? (vencimentoBoleto || dataDaNota) : (pagoEm || dataDaNota);
   const nomeForn = fornecedor?.nome || "fornecedor não identificado";
   const maiorIdx = reparticao.lista.reduce((m, g, i, arr) => (g.valor > arr[m].valor ? i : m), 0);
   // Parcelas do XML (só para boleto, e só se houver mais de uma — com uma
@@ -163,5 +170,5 @@ export async function confirmarNota({ documento, itens, insumos, formaPagamento,
     const { error } = await supabase.from("contas_pagar").insert(linhas);
     if (error) return { erro: `A nota entrou no estoque, mas a conta a pagar não foi criada: ${error.message}` };
   }
-  return { ok: true };
+  return { ok: true, contas: linhas.length };
 }
