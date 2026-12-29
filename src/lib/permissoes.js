@@ -24,6 +24,7 @@ export const CATALOGO = [
     sensivel: true,
     filhos: [
       { chave: "gente.pessoas",   nome: "Pessoas" },
+      { chave: "gente.uniformes", nome: "Uniformes" },
       { chave: "gente.salarios",  nome: "Salários e dados pessoais", sensivel: true },
       { chave: "gente.matriz",    nome: "Matriz de cargos",          sensivel: true },
       { chave: "gente.previsao",  nome: "Previsão de escala" },
