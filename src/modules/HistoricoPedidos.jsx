@@ -153,8 +153,10 @@ export default function HistoricoPedidos() {
     })();
   }, [isAdmin, listas]);
 
-  const carregar = useCallback(async () => {
-    setCarregando(true);
+  // emSilencio: depois de uma mudança, atualiza sem tirar a lista da tela,
+  // para a página não voltar para o topo.
+  const carregar = useCallback(async (emSilencio = false) => {
+    if (!emSilencio) setCarregando(true);
     setErro("");
     const ini = `${mes}-01`;
     const fim = `${proximoMes(mes)}-01`;
@@ -244,7 +246,7 @@ export default function HistoricoPedidos() {
           {visiveis.map((p) => (
             <Pedido key={p.id} p={p} aberto={aberto === p.id} onAbrir={() => setAberto(aberto === p.id ? null : p.id)}
               isAdmin={isAdmin} listas={listas} repetido={repetidoDe[p.id]}
-              aoMudar={() => { setAberto(null); carregar(); }} />
+              aoMudar={() => carregar(true)} />
           ))}
         </div>
       )}

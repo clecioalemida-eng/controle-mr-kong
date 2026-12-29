@@ -116,6 +116,15 @@ export default function ContasPagar() {
   // Nota aberta no cartão: { id: conta, modo: "foto" | "editar" }, uma por vez
   const [notaAberta, setNotaAberta] = useState(null);
   const isAdmin = useIsAdmin();
+  // Ao fechar o editor (que é alto), volta para o cartão da nota. Procura
+  // pela nota, porque salvar refaz a conta com outro id.
+  const [voltarPara, setVoltarPara] = useState(null); // { nota, centro }
+  useEffect(() => {
+    if (!voltarPara) return;
+    const cartoes = [...document.querySelectorAll("[data-nota]")].filter((el) => el.dataset.nota === voltarPara.nota);
+    const cartao = cartoes.find((el) => el.dataset.centro === voltarPara.centro) || cartoes[0];
+    if (cartao) cartao.scrollIntoView({ block: "nearest" });
+  }, [voltarPara]);
   const [filtroArea, setFiltroArea] = useState("");
   const [planoNome, setPlanoNome] = useState({}); // "4.1" -> "Salarios"
   const [listas, setListas] = useState({
@@ -143,13 +152,15 @@ export default function ContasPagar() {
     [listas.forma_pagamento]
   );
 
+  // "Carregando…" só aparece na primeira vez. Depois de salvar ou pagar, a
+  // lista fica na tela enquanto os dados novos chegam: se ela sumisse, a
+  // página encolhia e voltava para o topo.
   const carregar = useCallback(async () => {
-    setCarregando(true);
     setErro("");
     const { data, error } = await supabase.from("contas_pagar").select("*").order("data_vencimento", { ascending: true, nullsFirst: false });
-    if (error) setErro(error.message);
-    setContas(data || []);
     setCarregando(false);
+    if (error) { setErro(error.message); return; }
+    setContas(data || []);
 
     // Previsão de custos mensais: média dos últimos meses de cada
     // categoria recorrente que já tem pelo menos uma conta lançada.
@@ -406,7 +417,7 @@ export default function ContasPagar() {
             const proxima = dias != null && dias >= 0 && dias <= 5 && conta.status !== "pago";
             const restante = round2(conta.valor_total - (conta.valor_pago || 0));
             return (
-              <div key={conta.id} style={{
+              <div key={conta.id} data-nota={conta.documento_compra_id || undefined} data-centro={conta.centro_custo || ""} style={{
                 ...cardStyle,
                 border: vencida ? "1px solid #F0999599" : proxima ? "1px solid #FAC775" : "1px solid #E8E2D2",
               }}>
@@ -509,8 +520,15 @@ export default function ContasPagar() {
                       {modo === "foto" && <FotoDaNota documentoId={conta.documento_compra_id} boletoPath={conta.boleto_path} />}
                       {modo === "editar" && (
                         <EditarNotaDaConta documentoId={conta.documento_compra_id}
-                          aoCancelar={() => setNotaAberta(null)}
-                          aoSalvar={() => { setNotaAberta(null); carregar(); }} />
+                          aoCancelar={() => {
+                            setNotaAberta(null);
+                            setVoltarPara({ nota: conta.documento_compra_id, centro: conta.centro_custo || "" });
+                          }}
+                          aoSalvar={async () => {
+                            setNotaAberta(null);
+                            await carregar();
+                            setVoltarPara({ nota: conta.documento_compra_id, centro: conta.centro_custo || "" });
+                          }} />
                       )}
                     </div>
                   );
