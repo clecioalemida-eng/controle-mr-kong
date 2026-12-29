@@ -51,6 +51,10 @@ export const CATALOGO = [
   { chave: "treinamentos",    nome: "Treinamentos (notas da equipe toda)" },
   // Só o próprio treino (migração 294). É o que a equipe recebe.
   { chave: "meutreino",       nome: "Meu treino (só o da própria pessoa)" },
+  // Ficha Técnica (migração 293): as fichas de montagem e preparo, iguais
+  // às impressas na cozinha. "ver" consulta; "editar" troca a imagem.
+  // Não é a ficha de custo (essa é Supply Chain › Fichas técnicas).
+  { chave: "fichas",          nome: "Ficha Técnica (montagem e preparo)" },
   {
     chave: "financeiro",
     nome: "Financeiro",

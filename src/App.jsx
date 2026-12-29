@@ -18,6 +18,7 @@ import Ponto from "./modules/Ponto";
 import PontoBater from "./modules/PontoBater";
 import Treinamentos from "./modules/Treinamentos";
 import MeuTreino from "./modules/MeuTreino";
+import FichaTecnica from "./modules/FichaTecnica";
 // O Painel da gerente virou uma aba do Placar (o Placar importa ele).
 import Placar from "./modules/Placar";
 // Mapa: chave do módulo (banco) -> componente React que o renderiza.
@@ -64,6 +65,8 @@ const COMPONENTES_MODULO = {
   ponto: Ponto,
   treinamentos: Treinamentos,
   meutreino: MeuTreino,
+  // Fichas de montagem e preparo para a equipe (migração 293).
+  fichas: FichaTecnica,
   // Chave antiga "gerente": o endereço #gerente e a permissão continuam.
   gerente: Placar,
 };
