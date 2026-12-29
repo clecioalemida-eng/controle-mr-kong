@@ -15,6 +15,11 @@
 
   Página avulsa, sem login do Painel: quem abre é quem está no grupo.
   O link só vale para AQUELE pedido e vence em 7 dias.
+
+  Desde 29/12/2026 é também a conferência de notas do Painel: a tela Notas
+  abre esta página por dentro (pedido.html?painel=1) e responde no lugar
+  da Edge Function, com o login de quem está no painel
+  (src/lib/conferenciaNota.js). Mudou aqui, muda nos dois lugares.
 -->
 <style>
   * { box-sizing: border-box; }
@@ -108,6 +113,10 @@
   const q = new URLSearchParams(location.search);
   const TOKEN = q.get("t");
   const API = q.get("api");
+  // dentro do painel: quem carrega e grava é a tela de Notas, não o robô
+  let PONTE = null;
+  try { if (q.get("painel") && window.parent !== window) PONTE = window.parent.ponteConferencia || null; } catch { PONTE = null; }
+  let mexeu = false, mesTocado = false, vencTocado = false;
   const $app = document.getElementById("app");
   const $rodape = document.getElementById("rodape");
   const $erroRodape = document.getElementById("erroRodape");
@@ -188,7 +197,7 @@
   // liga a pergunta se o item ainda não está na unidade do insumo
   function prepararCaixa(it) {
     it.cx = null;
-    if (it.convertido || it.dec || it.modo !== "estoque") return;
+    if (it.convertido || it.dec || it.modo !== "estoque" || outroProduto(it)) return;
     const ins = it.insumo_id ? insumoPorId(it.insumo_id) : null;
     if (!ins) return;
     // nota em g e cadastro em kg (ou ml e l): conta exata, já entra convertida.
@@ -209,6 +218,7 @@
     const prov = embalagemProvavel(embs, it.nome_lido, p, ref);
     const jaNaUnidade = it.unidade === ins.unidade && !(ref > 0 && p > ref * 2.5);
     if (!prov && jaNaUnidade) return; // já veio em kg a preço de kg
+    if (it.unidade === ins.unidade && !(prov && prov.motivo === "nome")) return; // só o preço estranha: quem pergunta é o "Como veio?"
     const e = prov ? prov.e : embs[0];
     const total = r2(it.quantidade * it.preco_unitario);
     let n = ref > 0 ? Math.round(total / (e.quantidade * ref)) : 0;
@@ -265,7 +275,9 @@
   const foraDoNormal = (ref, p) => ref > 0 && p > 0 && (p > ref * ACIMA || p < ref * ABAIXO);
   function precisaResponder(it) {
     const ins = insDoItem(it);
-    if (it.remover || !ins || it.cx || it.dec) return false;
+    if (it.remover || !ins) return false;
+    if (outroProduto(it)) return true;
+    if (it.cx || it.dec) return false;
     return ins.unidade !== it.unidade || foraDoNormal(Number(ins.preco_ref) || 0, it.preco_unitario);
   }
   function tipoNoNome(nome) {
@@ -313,7 +325,8 @@
       if (medida) { const q = u === "g" || u === "ml" ? Math.round(f / 10) * 10 : Math.round(f * 10) / 10; por(q, "pct", "peso", `Uns ${fmt(q, 2)} ${u} cada`); }
     }
     // preço baixo demais: pode ter vindo em g com a unidade escrita como kg
-    if (ref > 0 && p < ref * ABAIXO && (u === "kg" || u === "l")) por(0.001, "pct", "exato", `A nota estava em ${u === "kg" ? "gramas" : "ml"}`);
+    if (ref > 0 && p < ref * ABAIXO && plausivel(0.001) && (u === "kg" || u === "l")) por(0.001, "pct", "exato", `A nota estava em ${u === "kg" ? "gramas" : "ml"}`);
+    if (medida && it.unidade === u && it.quantidade % 1) return []; // peso quebrado: foi pesado, não é pacote
     return lista.filter((s) => s.ok || s.motivo !== "cadastro").sort((a, b) => b.ok - a.ok).slice(0, 3);
   }
   const lido = (it) => (it.dec ? it.dec.antes : it.cx ? it.cx.antes : { quantidade: it.quantidade, unidade: it.unidade, preco_unitario: it.preco_unitario });
@@ -347,6 +360,7 @@
         <small>Entram ${fmt(it.quantidade * s.q, 3)} ${u} a ${precoTxt(v)}${ref ? ` (${pctTxt(v, ref)})` : ""}${s.motivo === "peso" ? " · confira na balança" : ""}</small></button>`;
     }).join("");
     return `<div class="perguntaPreco"><div class="tit">${tit}</div>${ops}
+      <button class="opc" data-acao="outroProd" data-k="${k}">É outro produto: trocar ou cadastrar</button>
       <div class="linhaQtd"><span>1 ${difere ? esc(it.unidade) : "item"} da nota tem</span><input inputmode="decimal" data-campo="outra" data-k="${k}" value="${esc(it.outra || "")}"><span>${u}</span><button class="opc" data-acao="outra" data-k="${k}">Usar</button></div>
       <div class="bad" style="font-size:13px" id="errOutra-${k}"></div>
       ${difere ? `<button class="opc" data-acao="soUnidade" data-k="${k}">Já são ${fmt(it.quantidade, 3)} ${u}, só a unidade foi lida errada</button>`
@@ -453,6 +467,7 @@
     guardarSessao({ access_token: j.access_token, refresh_token: j.refresh_token, expires_at: j.expires_at || Date.now() / 1000 + (j.expires_in || 3600) });
   }
   async function acessoGestao() {
+    if (PONTE) return "painel"; // já está logado; o banco confere a permissão
     if (!sessao) sessao = lerGuarda(GUARDA);
     if (valendo(sessao)) return sessao.access_token;
     if (sessao && sessao.refresh_token) {
@@ -508,6 +523,23 @@
     }
     return melhor;
   }
+  // Quantas palavras do cadastro aparecem na nota ("cond" = "condensado", "panko" = "panco")
+  const quase = (a, b) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)))
+    || (a.length === b.length && a.length >= 5 && [...a].filter((c, i) => c !== b[i]).length === 1);
+  const partes = new Map();
+  const palavras = (t) => { if (!partes.has(t)) partes.set(t, chaveNome(t).split(" ").filter(Boolean)); return partes.get(t); };
+  const acertos = (nota, ins) => palavras(ins.nome).filter((w) => w.length > 2 && palavras(nota).some((x) => quase(x, w))).length;
+  const achados = new Map();
+  function outroProduto(it) {
+    const ins = insDoItem(it); if (!ins || it.mesmo || it.trocado) return null;
+    const chave = it.nome_lido + "|" + ins.id;
+    if (!achados.has(chave)) {
+      const base = acertos(it.nome_lido, ins);
+      const m = D.insumos.filter((i) => i.id !== ins.id && i.preco_ref).map((i) => ({ i, n: acertos(it.nome_lido, i) })).sort((a, b) => b.n - a.n)[0];
+      achados.set(chave, m && m.n >= 2 && m.n > base ? m.i.id : null);
+    }
+    return achados.get(chave) ? insumoPorId(achados.get(chave)) : null;
+  }
   const FORN_VAZIAS = new Set(["ltda", "me", "epp", "eireli", "sa", "s", "a", "cia", "de", "da", "do", "das", "dos", "e"]);
   const chaveForn = (n) => norm(n).replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w && !FORN_VAZIAS.has(w)).join(" ");
   // cada palavra digitada tem que ser começo de alguma palavra do nome
@@ -551,6 +583,7 @@
   const rotuloInsumo = (i) => `${i.nome} · ${i.unidade}`;
 
   async function chamar(corpo) {
+    if (PONTE) return JSON.parse(JSON.stringify(await PONTE.chamar(corpo)));
     const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: TOKEN, ...corpo }) });
     const j = await r.json().catch(() => ({ erro: "Resposta inválida do servidor." }));
@@ -560,11 +593,11 @@
 
   // ---------- carregar ----------
   async function carregar() {
-    if (!TOKEN || !API) { $app.innerHTML = `<div class="centro">Link incompleto. Abra pelo botão do robô no Telegram.</div>`; return; }
+    if (!PONTE && (!TOKEN || !API)) { $app.innerHTML = `<div class="centro">Link incompleto. Abra pelo botão do robô no Telegram.</div>`; return; }
     try { D = await chamar({ acao: "carregar" }); }
-    catch (e) { $app.innerHTML = `<div class="centro">${esc(e.message)}</div>`; return; }
+    catch (e) { $app.innerHTML = topo() + `<div class="centro">${esc(e.message)}</div>`; return; }
     if (D.doc.status !== "aguardando_confirmacao") {
-      $app.innerHTML = `<div class="centro">✅ Este pedido já foi confirmado.<br><br>Pode fechar esta janela.</div>`; return;
+      $app.innerHTML = topo() + `<div class="centro">✅ Este pedido já foi confirmado.${PONTE ? "" : "<br><br>Pode fechar esta janela."}</div>`; return;
     }
     cab = { fornecedor: D.doc.fornecedor || "", data: D.doc.data_documento || D.hoje, lido: "" };
     if (D.fornecedor_sugerido) { cab.fornecedor = D.fornecedor_sugerido.nome; cab.lido = D.fornecedor_sugerido.lido; }
@@ -585,28 +618,60 @@
     pag.forma = D.formas[0]?.valor || "pix";
     pag.pago_em = D.hoje;
     pag.vencimentos = [proxSegunda(cab.data || D.hoje)];
+    if (D.pag) { pag.forma = D.pag.forma; pag.pago_em = D.pag.pago_em; pag.vencimentos = D.pag.vencimentos; pag.aviso = D.pag.aviso; }
+    cab.competencia = D.painel ? D.painel.competencia : "";
     render();
     $rodape.style.display = "block";
+    if (D.pag && D.pag.ler_boleto) lerBoleto();
+  }
+  // boleto anexado no e-mail: a IA lê o vencimento impresso nele
+  async function lerBoleto() {
+    const palpite = pag.aviso;
+    pag.aviso = "Lendo o vencimento no boleto…"; render();
+    try { const v = await PONTE.lerBoleto(); if (vencTocado) pag.aviso = ""; else { pag.vencimentos = [v]; pag.aviso = "✓ Data lida do boleto anexado."; } }
+    catch { pag.aviso = "Não consegui ler o boleto. Abra o anexo e confira a data. " + (vencTocado ? "" : palpite); }
+    // não redesenha por cima de quem está digitando
+    if ($app.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) document.activeElement.addEventListener("blur", () => setTimeout(render, 300), { once: true });
+    else render();
+  }
+  // voltar, nota original e anexos: só existem dentro do painel
+  function topo() {
+    if (!PONTE) return "";
+    const p = (D && D.painel) || {};
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <button class="link" data-acao="voltar">‹ Voltar às notas</button>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">${(p.anexos || []).map((a) => `<button class="chip" data-acao="arquivo" data-v="${esc(a.caminho)}">Ver ${esc(a.rotulo)}</button>`).join("")}
+      ${p.tem_original ? `<button class="chip" data-acao="arquivo" data-v="">👁 Ver nota original</button>` : ""}</span></div><div id="erroTopo"></div>`;
+  }
+  // a aba abre já no toque (o Safari bloqueia se abrir depois) e recebe o endereço em seguida
+  async function abrirArquivo(caminho) {
+    const aba = window.open("", "_blank");
+    try { const url = await PONTE.urlArquivo(caminho); if (aba) aba.location.href = url; else throw new Error("o navegador bloqueou a nova aba. Libere os pop-ups deste site"); }
+    catch (e) { if (aba) aba.close(); document.getElementById("erroTopo").innerHTML = `<div class="erro">Não consegui abrir o arquivo: ${esc(e.message)}.</div>`; }
   }
 
   // ---------- desenhar ----------
   function render() {
     const vivos = itens.filter((i) => !i.remover);
     const total = r2(vivos.reduce((a, i) => a + i.quantidade * i.preco_unitario, 0));
-    let h = `<h1>Conferir pedido</h1><div class="sub">Edite o que precisar e confirme no final.</div>`;
+    let h = topo() + `<h1>${PONTE ? "Conferir nota" : "Conferir pedido"}</h1><div class="sub">Edite o que precisar e confirme no final.</div>`;
     h += `<div class="card"><div style="display:grid;grid-template-columns:1fr;gap:10px">
       <div class="ac"><div class="mini">Fornecedor</div><input id="fornecedor" autocomplete="off" value="${esc(cab.fornecedor)}" placeholder="Nome do fornecedor">
         <div class="dd" id="dd-forn"></div>${cab.lido ? `<div class="lidoNota">lido na nota: ${esc(cab.lido)}</div>` : ""}</div>
-      <div><div class="mini">Data da compra</div><input id="data" type="date" value="${esc(cab.data)}"></div>
+      <div><div class="mini">Data da compra</div><input id="data" type="date" value="${esc(cab.data)}">${D.painel && D.painel.aviso_data ? `<div class="aviso bad">⚠️ ${esc(D.painel.aviso_data)}</div>` : ""}</div>
+      ${D.painel ? `<div><div class="mini">Mês da despesa (é o que vale no DRE)</div><select id="mes">${D.painel.meses.map((m) => `<option value="${m.valor}" ${m.valor === cab.competencia ? "selected" : ""}>${esc(m.rotulo)}</option>`).join("")}</select></div>` : ""}
     </div></div>`;
     itens.forEach((it, k) => { if (!it.remover) h += cardItem(it, k); });
     h += `<button class="link" data-acao="add">+ Adicionar item</button>`;
     h += `<div class="total"><span>Total</span><span>${brl(total)}</span></div>`;
+    if (diferenca(total)) h += `<div class="aviso bad" style="margin:-4px 2px 12px">⚠️ A nota diz ${brl(D.doc.valor_total)}. Confira se falta item, desconto ou se algum valor foi lido errado.</div>`;
     h += cardPagamento(total);
     $app.innerHTML = h;
     $erroRodape.innerHTML = ""; // mexeu na tela: o aviso antigo não vale mais
     rotuloBotao(total);
   }
+  // no painel, a soma dos itens contra o total lido na nota
+  const diferenca = (total) => !!(PONTE && Number(D.doc.valor_total) > 0 && Math.abs(D.doc.valor_total - total) >= 0.05);
   // enquanto falta resposta, o botão não lança: leva até o item
   const faltando = () => itens.filter(precisaResponder).length;
   function rotuloBotao(total) {
@@ -620,7 +685,11 @@
     let avisos = "";
     if (it.modo === "estoque" && !ins) avisos += `<div class="aviso bad">❓ Escolha um produto da lista, cadastre um novo ou marque "não é insumo".</div>`;
     // com a pergunta das caixas, ela resolve unidade, preço e embalagem de uma vez
-    if (ins && it.u) avisos += blocoUnidade(it, k, ins);
+    const outro = ins ? outroProduto(it) : null;
+    if (outro) avisos += `<div class="perguntaPreco"><div class="tit">Está em "${esc(ins.nome)}", mas parece outro produto. Qual é?</div>
+      <button class="opc melhor" data-acao="usarParecido" data-k="${k}" data-id="${esc(outro.id)}"><b>${esc(outro.nome)}</b><em>sugestão</em><br><small>última compra ${brl(outro.preco_ref)} por ${esc(outro.unidade)}</small></button>
+      <button class="opc" data-acao="mesmo" data-k="${k}">É ${esc(ins.nome)} mesmo</button></div>`;
+    else if (ins && it.u) avisos += blocoUnidade(it, k, ins);
     else if (ins && it.cx) avisos += blocoCaixa(it, k);
     else if (ins && it.dec) avisos += blocoResposta(it, k, ins);
     else if (precisaResponder(it)) avisos += blocoPergunta(it, k, ins);
@@ -629,6 +698,8 @@
       const pct = (it.preco_unitario / ins.preco_ref - 1) * 100;
       avisos += `<div class="aviso warn">📈 ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>+${fmt(pct, 1)}%</b>)</div>`;
     }
+    else if (ins && ins.preco_ref && it.unidade === ins.unidade && it.preco_unitario > 0 && it.preco_unitario < ins.preco_ref * 0.99)
+      avisos += `<div class="aviso ok">📉 mais barato: ${brl(it.preco_unitario)} por ${esc(it.unidade)} · antes ${brl(ins.preco_ref)} (<b>${fmt((it.preco_unitario / ins.preco_ref - 1) * 100, 1)}%</b>)</div>`;
     // embalagem cadastrada no insumo (cx = 144 un): tem preferência sobre o palpite pelo nome
     const embs = ins && Array.isArray(ins.embalagens) ? ins.embalagens : [];
     const botaoEmb = (e) => `<button class="chip az" data-acao="emb" data-k="${k}" data-n="${e.quantidade}">veio em ${esc(e.nome)}: ${fmt(it.quantidade * e.quantidade, 3)} ${esc(ins.unidade)} a ${brl(r4(it.preco_unitario / e.quantidade))}</button>`;
@@ -639,7 +710,7 @@
         temEmb = true;
         avisos += `<div class="aviso warn">📦 ${prov.motivo === "nome" ? `A nota diz <b>${esc(prov.e.nome)}</b>` : `O preço parece ser de uma <b>${esc(prov.e.nome)}</b>`} (1 ${esc(prov.e.nome)} = ${fmt(prov.e.quantidade, 3)} ${esc(ins.unidade)}).
           ${[prov.e, ...embs.filter((e) => e !== prov.e)].map(botaoEmb).join(" ")}</div>`;
-      } else {
+      } else if (embs.some((e) => !foraDoNormal(Number(ins.preco_ref) || 0, it.preco_unitario / e.quantidade))) {
         // o insumo tem embalagem cadastrada: o botão fica sempre à mão até converter.
         // Não dá para confiar no preço: se a última compra foi lançada por caixa, o "antes" é o da caixa.
         avisos += `<div class="aviso">📦 Veio em embalagem? ${embs.map(botaoEmb).join(" ")}</div>`;
@@ -648,7 +719,7 @@
     if (pack && !temEmb && it.unidade === "un") avisos += `<div class="aviso warn">📦 Parece pacote com <b>${pack}</b>.
       <button class="chip az" data-acao="pacote" data-k="${k}" data-n="${pack}">converter: ${fmt(it.quantidade * pack, 3)} un a ${brl(r4(it.preco_unitario / pack))}</button></div>`;
     }
-    if (ins && !it.u) avisos += `<button class="link" style="font-size:13px" data-acao="abreU" data-k="${k}">⇄ Mudar a unidade ou o cadastro</button>`;
+    if (ins && !it.u && !outro) avisos += `<button class="link" style="font-size:13px" data-acao="abreU" data-k="${k}">⇄ Mudar a unidade ou o cadastro</button>`;
 
     let produto = "";
     if (it.modo === "estoque") produto = `<div class="ac"><input autocomplete="off" data-campo="busca" data-k="${k}" value="${esc(it.busca)}" placeholder="Buscar produto do estoque"><div class="dd" id="dd-prod-${k}"></div></div>`;
@@ -657,7 +728,7 @@
         <button class="chip az" data-acao="usarParecido" data-k="${k}" data-id="${par.id}">usar esse</button></div>` + avisos; }
     if (it.modo === "novo") produto = `<div class="g2"><div><div class="mini">Nome do produto novo</div><input data-campo="novo_nome" data-k="${k}" value="${esc(it.novo_nome)}"></div>
       <div><div class="mini">Tipo</div><select data-campo="novo_tipo" data-k="${k}"><option value="">escolha…</option>${D.tipos.map((t) => `<option value="${t.valor}" ${it.novo_tipo === t.valor ? "selected" : ""}>${esc(t.rotulo)}</option>`).join("")}</select></div></div>`;
-    if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}</select>`;
+    if (it.modo === "nao") produto = `<div class="mini">Vai para o centro de custo</div><select data-campo="despesa_centro" data-k="${k}"><option value="">escolha…</option>${D.centros.map((c) => `<option value="${c.valor}" ${it.despesa_centro === c.valor ? "selected" : ""}>${esc(c.rotulo)}</option>`).join("")}${PONTE ? `<option value="+novo">➕ Criar novo centro…</option>` : ""}</select>`;
 
     return `<div class="card" id="item-${k}">
       <div class="lido"><span>${k + 1}. <b>${esc(it.nome_lido || "item novo")}</b></span><button class="x" data-acao="tirar" data-k="${k}" title="Tirar item">🗑</button></div>
@@ -681,6 +752,7 @@
     const aPrazo = pag.forma === "boleto";
     let h = `<div class="card"><div class="lbl">Pagamento</div>
       <div class="chips" style="margin-top:0">${D.formas.map((f) => `<span class="chip ${pag.forma === f.valor ? "on" : ""}" data-acao="forma" data-v="${esc(f.valor)}">${esc(f.rotulo)}</span>`).join("")}</div>`;
+    const aviso = aPrazo && pag.aviso ? `<div class="aviso">${esc(pag.aviso)}</div>` : "";
     if (!aPrazo) {
       h += `<div style="margin-top:10px"><div class="mini">Pago em</div><input type="date" data-campo="pago_em" value="${esc(pag.pago_em)}"></div>
         <div class="chips"><span class="chip" data-acao="pagoHoje">Hoje</span><span class="chip" data-acao="pagoCompra">Dia da compra</span></div>`;
@@ -696,7 +768,7 @@
         <span class="chip" data-acao="prazo" data-v="28">28 dias</span>
         <span class="chip" data-acao="prazo" data-v="15,30">15 e 30</span>
         <span class="chip" data-acao="prazo" data-v="30,60,90">30/60/90</span>
-        <span class="chip az" data-acao="maisVenc">+ parcela</span></div>`;
+        <span class="chip az" data-acao="maisVenc">+ parcela</span></div>${aviso}`;
     }
     return h + `</div>`;
   }
@@ -712,6 +784,7 @@
       document.getElementById("dd-prod-" + k).innerHTML = sugerirProdutos(t, k);
     }
   }
+  $app.addEventListener("input", () => { mexeu = true; }, true);
   $app.addEventListener("focusin", (e) => abrirSugestoes(e.target));
   $app.addEventListener("focusout", (e) => {
     const el = e.target;
@@ -727,7 +800,7 @@
     const op = e.target.closest("[data-escolhe]"); if (!op) return;
     const tipo = op.dataset.escolhe, k = Number(op.dataset.k);
     if (tipo === "forn") { cab.fornecedor = op.dataset.v; cab.lido = ""; }
-    if (tipo === "prod") { const ins = insumoPorId(op.dataset.id); if (ins) { itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); trocouProduto(itens[k]); } }
+    if (tipo === "prod") { const ins = insumoPorId(op.dataset.id); if (ins) { itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); itens[k].trocado = true; trocouProduto(itens[k]); } }
     if (tipo === "novoProd") { itens[k].modo = "novo"; itens[k].novo_nome = nomeProduto(op.dataset.v); }
     escolhendo = false;
     render();
@@ -762,13 +835,20 @@
   $app.addEventListener("change", (e) => {
     const el = e.target;
     if (el.id === "fornecedor") { cab.fornecedor = el.value; return; }
-    if (el.id === "data") { cab.data = el.value; return; }
+    if (el.id === "data") {
+      cab.data = el.value;
+      // corrigiu a data: o mês da despesa acompanha, se ninguém escolheu outro
+      const mes = document.getElementById("mes");
+      if (mes && !mesTocado && [...mes.options].some((o) => o.value === el.value.slice(0, 7))) { mes.value = el.value.slice(0, 7); cab.competencia = mes.value; }
+      return;
+    }
+    if (el.id === "mes") { cab.competencia = el.value; mesTocado = true; return; }
     const campo = el.dataset.campo, k = Number(el.dataset.k);
     if (campo === "busca") {
       const it = itens[k]; it.busca = el.value;
       const achado = D.insumos.find((i) => rotuloInsumo(i) === el.value) || D.insumos.find((i) => norm(i.nome) === norm(el.value));
       it.insumo_id = achado ? achado.id : null;
-      if (achado) it.busca = rotuloInsumo(achado);
+      if (achado) { it.busca = rotuloInsumo(achado); it.trocado = true; }
       trocouProduto(it);
       setTimeout(() => { if (!escolhendo) render(); }, 300); return;
     }
@@ -781,9 +861,16 @@
     }
     if (campo === "unidade") { if (itens[k].dec) { if (itens[k].dec.troca) { render(); return; } itens[k].dec = null; itens[k].convertido = true; } if (itens[k].cx) { itens[k].cx = null; itens[k].convertido = true; } itens[k].unidade = el.value; render(); return; }
     if (campo === "novo_tipo") { itens[k].novo_tipo = el.value; return; }
-    if (campo === "despesa_centro") { itens[k].despesa_centro = el.value; return; }
+    if (campo === "despesa_centro") {
+      if (el.value !== "+novo") { itens[k].despesa_centro = el.value; return; }
+      const nome = window.prompt("Nome do novo centro de custo:");
+      if (!nome || !nome.trim()) { render(); return; }
+      PONTE.criarCentro(nome).then((r) => { D.centros = JSON.parse(JSON.stringify(r.lista)); itens[k].despesa_centro = r.centro.valor; render(); })
+        .catch((x) => { render(); $erroRodape.innerHTML = `<div class="erro">${esc(x.message)}</div>`; });
+      return;
+    }
     if (campo === "pago_em") { pag.pago_em = el.value; return; }
-    if (campo === "venc") { pag.vencimentos[Number(el.dataset.i)] = el.value; return; }
+    if (campo === "venc") { vencTocado = true; pag.vencimentos[Number(el.dataset.i)] = el.value; return; }
     if (["quantidade", "preco_unitario", "total", "caixas"].includes(campo)) render(); // reavalia avisos
   });
   function atualizaTotalDe(k) {
@@ -803,11 +890,17 @@
   $app.addEventListener("click", (e) => {
     const el = e.target.closest("[data-acao]"); if (!el) return;
     const a = el.dataset.acao, k = Number(el.dataset.k);
+    if (a === "voltar") { if (!mexeu || window.confirm("Sair sem lançar? O que você mudou nesta nota não fica guardado.")) PONTE.voltar(); return; }
+    if (a === "arquivo") { abrirArquivo(el.dataset.v); return; }
+    mexeu = true;
+    if (["prazo", "maisVenc", "tiraVenc"].includes(a)) { vencTocado = true; pag.aviso = ""; }
     if (a === "modo") { itens[k].modo = el.dataset.v; if (el.dataset.v !== "nao") itens[k].despesa_centro = ""; trocouProduto(itens[k]); }
     if (a === "tirar") { desfazer(itens[k]); itens[k].remover = true; }
     if (a === "add") itens.push({ id: null, nome_lido: "", quantidade: 1, unidade: "un", preco_unitario: 0, modo: "estoque",
       insumo_id: null, despesa_centro: "", novo_nome: "", novo_tipo: "", busca: "", remover: false, convertido: true });
-    if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); trocouProduto(itens[k]); } }
+    if (a === "usarParecido") { const ins = insumoPorId(el.dataset.id); if (ins) { itens[k].modo = "estoque"; itens[k].insumo_id = ins.id; itens[k].busca = rotuloInsumo(ins); itens[k].trocado = true; trocouProduto(itens[k]); } }
+    if (a === "mesmo") { itens[k].mesmo = true; prepararCaixa(itens[k]); }
+    if (a === "outroProd") { itens[k].trocado = true; itens[k].insumo_id = null; itens[k].busca = ""; render(); const c = $app.querySelector(`input[data-campo="busca"][data-k="${k}"]`); if (c) c.focus(); return; }
     if (a === "cxMenos" && itens[k].cx) { itens[k].cx.n -= 1; aplicarCaixas(itens[k]); }
     if (a === "cxMais" && itens[k].cx) { itens[k].cx.n += 1; aplicarCaixas(itens[k]); }
     if (a === "trocaEmb" && itens[k].cx) { const e = itens[k].cx.embs[Number(el.dataset.i)]; if (e) { const c = itens[k].cx; c.e = e; if (c.ref > 0) c.n = Math.round(c.total / (e.quantidade * c.ref)) || 1; aplicarCaixas(itens[k]); } }
@@ -884,13 +977,15 @@
       if (i >= 0) document.getElementById("item-" + i).scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
+    const soma = r2(itens.filter((i) => !i.remover).reduce((s, i) => s + i.quantidade * i.preco_unitario, 0));
+    if (diferenca(soma) && !window.confirm(`A soma dos itens dá ${brl(soma)} e a nota diz ${brl(D.doc.valor_total)}. Lançar assim mesmo?`)) return;
     const emUso = Object.values(trocas).filter((t) => itens.some((i) => !i.remover && i.modo === "estoque" && i.insumo_id === t.insumo_id));
     $btn.disabled = true; $btn.textContent = "Lançando…";
     try {
       const acesso = emUso.length ? await acessoGestao() : null;
       if (emUso.length && !acesso) throw new Error("O login da gestão venceu. No item com a unidade trocada, toque em Trocar e entre de novo.");
       const r = await chamar({
-        acao: "confirmar", trocas: emUso, acesso, fornecedor: cab.fornecedor, data: cab.data,
+        acao: "confirmar", trocas: emUso, acesso, fornecedor: cab.fornecedor, data: cab.data, competencia: cab.competencia,
         forma: pag.forma, pago_em: pag.pago_em, vencimentos: pag.vencimentos,
         itens: itens.map((it) => ({
           id: it.id, remover: it.remover, nome_lido: it.nome_lido || it.novo_nome || it.busca,
@@ -909,7 +1004,8 @@
         <div style="font-size:44px">✅</div><h1>Lançado</h1>
         <div class="sub">${esc(res.fornecedor || cab.fornecedor)} · ${brl(res.valor_total)}<br>
         ${res.entradas_estoque || 0} entrada(s) no estoque · ${(res.contas || []).length} conta(s) a pagar</div>
-        <div class="sub">O robô já avisou no grupo. Pode fechar esta janela.</div></div>`;
+        ${PONTE ? `<button class="btn" data-acao="voltar" style="max-width:320px;margin-top:10px">Voltar às notas</button>` : `<div class="sub">O robô já avisou no grupo. Pode fechar esta janela.</div>`}</div>`;
+      mexeu = false;
     } catch (e) {
       $erroRodape.innerHTML = `<div class="erro">${esc(e.message)}</div>`;
       $btn.disabled = false; atualizaRodape();
