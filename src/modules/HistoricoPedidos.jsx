@@ -15,12 +15,15 @@
 // Editar e excluir (18/12/2026, migração 248): o administrador corrige o
 // pedido aqui mesmo — itens, fornecedor, data e pagamento. O banco refaz
 // estoque, itens e conta a pagar numa transação só (editar_pedido_compra);
-// a data da entrada no estoque e o mês da despesa ficam os do original.
+// a data da entrada no estoque fica a do original.
 // Excluir (excluir_pedido_compra) é para pedido lançado duas vezes: o
 // cartão avisa quando há outro do mesmo fornecedor, mesma data e valor.
 // Pago / não pago (18/12/2026, migração 251): um clique no pedido aberto
 // muda todas as contas dele (marcar_pedido_pago), e a edição aceita
 // "a pagar" ou "já paguei" em qualquer forma de pagamento.
+// Mês da despesa (29/12/2026, migração 300): a edição mostra o mês em que o
+// pedido entra no DRE, e ele acompanha a data da compra quando ela muda. O
+// editor também é usado em Contas a pagar (NotaDaConta.jsx).
 // ---------------------------------------------------------------------------
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, ChevronDown, ChevronRight, FileText, Paperclip, Search, Pencil, Trash2, Plus } from "lucide-react";
@@ -60,7 +63,7 @@ const FORMAS_EDITAR = [
   { valor: "boleto", label: "A prazo / boleto" }, { valor: "dinheiro", label: "Dinheiro" },
 ];
 
-function useIsAdmin() {
+export function useIsAdmin() {
   const [isAdmin, setIsAdmin] = useState(false);
   useEffect(() => {
     (async () => {
@@ -166,7 +169,7 @@ export default function HistoricoPedidos() {
     let contas = [];
     if (ids.length) {
       const { data: cs, error: e2 } = await supabase.from("contas_pagar")
-        .select("id, documento_compra_id, valor_total, valor_pago, status, forma_pagamento, data_vencimento, parcela, parcelas_total, comprovante_path, centro_custo")
+        .select("id, documento_compra_id, valor_total, valor_pago, status, forma_pagamento, data_vencimento, parcela, parcelas_total, comprovante_path, centro_custo, competencia")
         .in("documento_compra_id", ids);
       if (e2) setErro(e2.message);
       contas = cs || [];
@@ -405,7 +408,7 @@ function Pedido({ p, aberto, onAbrir, isAdmin, listas, repetido, aoMudar }) {
 // ---------------------------------------------------------------------------
 // Edição do pedido, no próprio cartão. Nada muda até salvar.
 // ---------------------------------------------------------------------------
-function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
+export function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
   const insumoPorId = (id) => listas.insumos.find((i) => i.id === id);
   const primeira = p.contas[0];
   const [forn, setForn] = useState(p.fornecedor || "");
@@ -413,6 +416,16 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
   const [forma, setForma] = useState(primeira?.forma_pagamento || "pix");
   const [vencimento, setVencimento] = useState(String(primeira?.data_vencimento || p.data_documento || "").slice(0, 10));
   const [pago, setPago] = useState(p.contas.length > 0 && p.contas.every((c) => c.status === "pago"));
+  // Mês da despesa: acompanha a data da compra, até alguém escolher outro
+  const dataOriginal = String(p.data_documento || "").slice(0, 7);
+  const mesOriginal = String(primeira?.competencia || p.data_documento || ymdLocal(new Date())).slice(0, 7);
+  const [mesDespesa, setMesDespesa] = useState(mesOriginal);
+  const [mesSolto, setMesSolto] = useState(mesOriginal !== dataOriginal);
+  const mesesDespesa = [...new Set([mesDespesa, mesOriginal, proximoMes(ultimosMeses(1)[0]), ...ultimosMeses(14)])].sort().reverse();
+  const mudaData = (valor) => {
+    setData(valor);
+    if (!mesSolto && /^20\d\d-\d\d/.test(valor)) setMesDespesa(valor.slice(0, 7));
+  };
   const [linhas, setLinhas] = useState(() => itens.map((it) => ({
     id: it.id, nome_lido: it.nome_lido,
     produto: it.insumo_id ? `i:${it.insumo_id}` : it.despesa_centro ? `c:${it.despesa_centro}` : "",
@@ -445,7 +458,7 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
       p_documento: p.id,
       p_dados: {
         fornecedor: forn.trim(), fornecedor_id: achado?.id || null, data, forma, vencimento,
-        pago,
+        pago, competencia: `${mesDespesa}-01`,
         itens: linhas.map((l) => {
           const ins = l.produto.startsWith("i:") ? insumoPorId(l.produto.slice(2)) : null;
           return {
@@ -473,8 +486,14 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
         </div>
         <div>
           <div style={miniLabel}>Data da compra</div>
-          <input type="date" value={data} onChange={(e) => setData(e.target.value)} style={campo} />
+          <input type="date" value={data} onChange={(e) => mudaData(e.target.value)} style={campo} />
         </div>
+      </div>
+      <div style={{ marginTop: 8 }}>
+        <div style={miniLabel}>Mês da despesa (DRE)</div>
+        <select value={mesDespesa} onChange={(e) => { setMesDespesa(e.target.value); setMesSolto(true); }} style={campo}>
+          {mesesDespesa.map((m) => <option key={m} value={m}>{rotuloMes(m)}</option>)}
+        </select>
       </div>
 
       <div style={{ ...sectionLabel, marginTop: 14 }}>Itens</div>
@@ -545,7 +564,7 @@ function EditarPedido({ p, itens, listas, aoCancelar, aoSalvar }) {
 
       <div style={{ fontSize: 12, color: "#8A8778", marginTop: 12, lineHeight: 1.5 }}>
         Ao salvar, o painel refaz a entrada no estoque e a conta a pagar deste pedido com os números novos.
-        A data da entrada no estoque e o mês da despesa continuam os do pedido original.
+        A data da entrada no estoque continua a do pedido original.
       </div>
       {erro && <div style={{ background: "#FBE9E9", color: "#A32D2D", borderRadius: 8, padding: "8px 10px", fontSize: 13, marginTop: 10 }}>{erro}</div>}
       <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>

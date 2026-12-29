@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { AlertTriangle, Check, Loader2, ChevronDown, ChevronUp, Pencil } from "lucide-react";
+import { AlertTriangle, Check, Loader2, ChevronDown, ChevronUp, Pencil, Image as ImageIcon } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import { useIsAdmin } from "./HistoricoPedidos";
+import { FotoDaNota, EditarNotaDaConta } from "./NotaDaConta";
 
 function brl(v) { return (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 function fmtData(d) { if (!d) return "—"; return new Date(d + "T12:00:00").toLocaleDateString("pt-BR"); }
@@ -111,6 +113,9 @@ export default function ContasPagar() {
   const [editandoFormaId, setEditandoFormaId] = useState(null);
   const [detalhesEdicao, setDetalhesEdicao] = useState({ forma: "", vencimento: "", centroCusto: "" });
   const [busca, setBusca] = useState("");
+  // Nota aberta no cartão: { id: conta, modo: "foto" | "editar" }, uma por vez
+  const [notaAberta, setNotaAberta] = useState(null);
+  const isAdmin = useIsAdmin();
   const [filtroArea, setFiltroArea] = useState("");
   const [planoNome, setPlanoNome] = useState({}); // "4.1" -> "Salarios"
   const [listas, setListas] = useState({
@@ -484,6 +489,33 @@ export default function ContasPagar() {
                   {conta.status !== "pago" && <span style={{ fontWeight: 700, color: "#A32D2D" }}>Falta: {brl(restante)}</span>}
                 </div>
 
+                {conta.documento_compra_id && (() => {
+                  const modo = notaAberta?.id === conta.id ? notaAberta.modo : null;
+                  const alternar = (m) => setNotaAberta(modo === m ? null : { id: conta.id, modo: m });
+                  return (
+                    <div style={{ margin: "8px 0" }}>
+                      {/* durante a edição os botões somem: a foto já está ao lado,
+                          e trocar de modo perderia o que foi digitado */}
+                      {modo !== "editar" && <div style={{ display: "flex", gap: 6 }}>
+                        <button onClick={() => alternar("foto")} aria-expanded={modo === "foto"} style={btnNota}>
+                          <ImageIcon size={14} /> {modo === "foto" ? "Fechar foto" : "Ver foto da nota"}
+                        </button>
+                        {isAdmin && (
+                          <button onClick={() => alternar("editar")} style={btnNota}>
+                            <Pencil size={14} /> Editar pedido
+                          </button>
+                        )}
+                      </div>}
+                      {modo === "foto" && <FotoDaNota documentoId={conta.documento_compra_id} boletoPath={conta.boleto_path} />}
+                      {modo === "editar" && (
+                        <EditarNotaDaConta documentoId={conta.documento_compra_id}
+                          aoCancelar={() => setNotaAberta(null)}
+                          aoSalvar={() => { setNotaAberta(null); carregar(); }} />
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {conta.status !== "pago" && (
                   pagandoId === conta.id ? (
                     <div style={{ display: "grid", gap: 6, marginTop: 8, paddingTop: 8, borderTop: "1px solid #F0EBDD" }}>
@@ -541,6 +573,7 @@ const cardStyle = { background: "#FFFFFF", border: "1px solid #E8E2D2", borderRa
 const sectionLabel = { fontSize: 12, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: "#8A8778", marginBottom: 8 };
 const ghostIconBtn = { border: "none", background: "none", color: "#8A8778", cursor: "pointer", padding: 2, display: "flex" };
 const btnSecondary = { background: "#F6F1E7", border: "1px solid #E8E2D2", color: "#22231F", borderRadius: 8, padding: "9px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
+const btnNota = { ...btnSecondary, flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, background: "#FFF8E6", border: "1px solid #E2BE55", color: "#6B4E00" };
 const linkBtn = { background: "none", border: "none", color: "#8A6A0F", fontSize: 13, fontWeight: 600, cursor: "pointer", padding: 0, textAlign: "left" };
 const pill = { fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 999, whiteSpace: "nowrap" };
 const etiqueta = { fontSize: 10.5, padding: "2px 8px", borderRadius: 6, background: "#F6F1E7", color: "#5F5E5A" };
