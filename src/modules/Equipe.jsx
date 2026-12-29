@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Loader2, Plus, Trash2, Pencil, Check, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight, Eye, EyeOff, Search, Paperclip, Upload, Lock, Receipt, X, Download } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
-import { podeVer } from "../lib/permissoes";
+import { podeVer, podeEditar } from "../lib/permissoes";
 import {
   buscarFiadoNoPeriodo, agruparPorPessoa, carregarBaixas, darBaixa,
   estornarBaixa, somar, diasAtrasISO, normalizaNome,
@@ -13,6 +13,7 @@ import FolhaPagamento from "./FolhaPagamento";
 import EncargosRiscos from "./EncargosRiscos";
 import Jornada, { planoDoDia, contaDoPonto, avisosDaSemana, regimeDe, horas as horasLei, segundaDa, iso as isoData, lerData, somaDias, casaFechada, diaEspecial } from "./Jornada";
 import DocumentosPessoa from "./DocumentosPessoa";
+import Uniformes, { CampoCamiseta, camisetaDe } from "./Uniformes";
 import PrevisaoEscala, { ConferenciaLegal } from "./PrevisaoEscala";
 // Ordem alfabética de verdade. O `order("nome")` do Postgres depende da
 // collation do banco e às vezes joga nome acentuado ou em maiúscula pro
@@ -156,6 +157,7 @@ function textoPonto(part) {
 // `perm` tem que bater com as chaves de gente.* em lib/permissoes.js.
 const SUBABAS = [
   { chave: "pessoas",   label: "Pessoas",             perm: "gente.pessoas" },
+  { chave: "uniformes", label: "Uniformes",           perm: "gente.uniformes" },
   { chave: "matriz",    label: "Matriz de cargos",    perm: "gente.matriz" },
   { chave: "previsao",  label: "Previsão de escala",  perm: "gente.previsao" },
   { chave: "premiacao", label: "Escala do dia",       perm: "gente.escala" },
@@ -230,13 +232,14 @@ export default function Equipe({ permissoes, abaInicial, onAba }) {
         ))}
       </div>
       {subaba === "pessoas"   && liberada(SUBABAS[0]) && <Pessoas isAdmin={verValores} />}
-      {subaba === "matriz"    && liberada(SUBABAS[1]) && <MatrizCargos />}
-      {subaba === "previsao"  && liberada(SUBABAS[2]) && <PrevisaoEscala />}
-      {subaba === "premiacao" && liberada(SUBABAS[3]) && <PremiacaoDoDia isAdmin={verValores} />}
-      {subaba === "mensal"    && liberada(SUBABAS[4]) && <FechamentoMensal />}
-      {subaba === "folha"     && liberada(SUBABAS[5]) && <FolhaPagamento />}
-      {subaba === "encargos"  && liberada(SUBABAS[6]) && <EncargosRiscos verValores={verValores} irParaPessoas={() => setSubaba("pessoas")} />}
-      {subaba === "jornada"   && liberada(SUBABAS[7]) && <Jornada verValores={verValores} />}
+      {subaba === "uniformes" && liberada(SUBABAS[1]) && <Uniformes editar={isAdmin || podeEditar(permissoes, "gente.uniformes")} />}
+      {subaba === "matriz"    && liberada(SUBABAS[2]) && <MatrizCargos />}
+      {subaba === "previsao"  && liberada(SUBABAS[3]) && <PrevisaoEscala />}
+      {subaba === "premiacao" && liberada(SUBABAS[4]) && <PremiacaoDoDia isAdmin={verValores} />}
+      {subaba === "mensal"    && liberada(SUBABAS[5]) && <FechamentoMensal />}
+      {subaba === "folha"     && liberada(SUBABAS[6]) && <FolhaPagamento />}
+      {subaba === "encargos"  && liberada(SUBABAS[7]) && <EncargosRiscos verValores={verValores} irParaPessoas={() => setSubaba("pessoas")} />}
+      {subaba === "jornada"   && liberada(SUBABAS[8]) && <Jornada verValores={verValores} />}
     </div>
   );
 }
@@ -350,7 +353,7 @@ function Pessoas({ isAdmin }) {
   // escreveu. Sai do cache — não custa consulta ao CardápioWeb.
   const [nomesFiado, setNomesFiado] = useState([]);
   const [busca, setBusca] = useState("");
-  const [form, setForm] = useState({ nome: "", papel: "garcom", tipo_contrato: "registrado", salario_base: "", pix: "", nome_fiado: "", cpf: "", telefone: "", email: "", data_nascimento: "", data_admissao: "", endereco: "", documento_path: null, arquivoDocumento: null });
+  const [form, setForm] = useState({ nome: "", papel: "garcom", tipo_contrato: "registrado", salario_base: "", pix: "", nome_fiado: "", cpf: "", telefone: "", email: "", data_nascimento: "", data_admissao: "", endereco: "", camiseta_tamanho: "", camiseta_modelo: "normal", documento_path: null, arquivoDocumento: null });
   const carregar = useCallback(async () => {
     setCarregando(true);
     const { data, error } = await supabase.from("pessoas").select("*").order("nome");
@@ -369,13 +372,14 @@ function Pessoas({ isAdmin }) {
     // sugestões de nome nunca chegariam a carregar.
   }, [isAdmin]);
   useEffect(() => { carregar(); }, [carregar]);
-  const abrirNovo = () => { setForm({ nome: "", papel: "garcom", tipo_contrato: "registrado", salario_base: "", pix: "", nome_fiado: "", cpf: "", telefone: "", email: "", data_nascimento: "", data_admissao: "", endereco: "", documento_path: null, arquivoDocumento: null }); setNovoAberto(true); setEditandoId(null); };
+  const abrirNovo = () => { setForm({ nome: "", papel: "garcom", tipo_contrato: "registrado", salario_base: "", pix: "", nome_fiado: "", cpf: "", telefone: "", email: "", data_nascimento: "", data_admissao: "", endereco: "", camiseta_tamanho: "", camiseta_modelo: "normal", documento_path: null, arquivoDocumento: null }); setNovoAberto(true); setEditandoId(null); };
   const abrirEdicao = (p) => {
     setForm({
       nome: p.nome, papel: p.papel, tipo_contrato: p.tipo_contrato, salario_base: p.salario_base ?? "",
       pix: p.pix ?? "", nome_fiado: p.nome_fiado ?? "",
       cpf: p.cpf ?? "", telefone: p.telefone ?? "", email: p.email ?? "", data_nascimento: p.data_nascimento ?? "",
       data_admissao: p.data_admissao ?? "", endereco: p.endereco ?? "",
+      camiseta_tamanho: p.camiseta_tamanho ?? "", camiseta_modelo: p.camiseta_modelo ?? "normal",
       documento_path: p.documento_path ?? null, arquivoDocumento: null,
     });
     setEditandoId(p.id); setNovoAberto(false);
@@ -408,12 +412,14 @@ function Pessoas({ isAdmin }) {
       // Admissão só vale para quem tem carteira — é dela que saem férias e 13º.
       data_admissao: form.tipo_contrato === "registrado" ? (form.data_admissao || null) : null,
       endereco: form.endereco?.trim() || null,
+      camiseta_tamanho: form.camiseta_tamanho || null,
+      camiseta_modelo: form.camiseta_modelo || "normal",
       documento_path: documentoPath,
     };
     const { data: salvo, error } = editandoId
       ? await supabase.from("pessoas").update(payload).eq("id", editandoId).select("id").single()
       : await supabase.from("pessoas").insert(payload).select("id").single();
-    if (error) { setErro(error.message); return; }
+    if (error) { setErro(/camiseta_/.test(error.message) ? "Falta rodar a migração 301 no Supabase." : error.message); return; }
 
     // Documento anexado pelo formulário também entra na lista de
     // documentos da pessoa (migração 211). Se a tabela ainda não existir,
@@ -505,6 +511,7 @@ function Pessoas({ isAdmin }) {
                   <div><span style={{ color: "#8A8778" }}>PIX: </span><span style={p.pix ? { color: "#22231F" } : CAMPO_FALTANDO}>{p.pix || "não preenchido"}</span></div>
                   <div><span style={{ color: "#8A8778" }}>Nome no fiado: </span><span style={p.nome_fiado ? { color: "#22231F" } : { color: "#8A8778" }}>{p.nome_fiado || "mesmo do cadastro"}</span></div>
                   <div><span style={{ color: "#8A8778" }}>Aniversário: </span><span style={p.data_nascimento ? { color: "#22231F" } : CAMPO_FALTANDO}>{p.data_nascimento ? new Date(p.data_nascimento + "T12:00:00").toLocaleDateString("pt-BR") : "não preenchido"}</span></div>
+                  <div><span style={{ color: "#8A8778" }}>Camiseta: </span><span style={p.camiseta_tamanho ? { color: "#22231F" } : CAMPO_FALTANDO}>{camisetaDe(p.camiseta_tamanho, p.camiseta_modelo) || "não preenchido"}</span></div>
                   <div><span style={{ color: "#8A8778" }}>Documento anexado: </span><span style={p.documento_path ? { color: "#22231F" } : CAMPO_FALTANDO}>{p.documento_path ? "sim" : "nenhum"}</span></div>
                 </div>
               )}
@@ -1949,6 +1956,7 @@ function FormPessoa({ form, setForm, onSalvar, onCancelar, isAdmin, nomesFiado =
         <input type="date" value={form.data_nascimento} onChange={(e) => setForm((f) => ({ ...f, data_nascimento: e.target.value }))}
           style={inputStyle} />
       </div>
+      <CampoCamiseta tamanho={form.camiseta_tamanho} modelo={form.camiseta_modelo} onMudar={(m) => setForm((f) => ({ ...f, ...m }))} />
       <div>
         <label style={{ fontSize: 11, color: "#8A8778", display: "block", marginBottom: 4 }}>Documento (RG, contrato…)</label>
         <input ref={fileRef} type="file" style={{ display: "none" }}
