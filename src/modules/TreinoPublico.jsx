@@ -6,18 +6,21 @@
 //   Meu treino, dentro do painel → MeuTreino.jsx passa o código e aoVoltar
 //
 // O código é só dela e não dá acesso a mais nada do painel. Banco:
-// migrações 292 e 294.
+// migrações 292, 294 e 302 (aula diária da liderança).
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { TREINOS, nomeTreino } from "../lib/treinos";
 import { FX, ORDEM, DIZ, CARREIRA, laco, kong, treinoDe } from "../lib/faixas";
 import TreinoJogo, { CSS } from "./TreinoJogo";
 import TreinoSemana from "./TreinoSemana";
+import AulaDia, { ListaAulas } from "./AulaDia";
+import { AULAS, SEMANA } from "../lib/aulas";
 import Ouvir from "./Ouvir";
 
 const MOTIVOS = {
   link: "Este link não vale mais. Peça um novo para a gerente.",
   ordem: "Falta terminar uma etapa antes desta.",
+  cedo: "A próxima aula abre amanhã.",
   dados: "O treino mudou. Feche e abra o link de novo.",
 };
 const cap = (t) => ({ dangerouslySetInnerHTML: { __html: t } }); // só desenho escrito em src/lib
@@ -30,16 +33,17 @@ const Bola = ({ ok }) => (ok
 export default function TreinoPublico({ token, aoVoltar }) {
   const [d, setD] = useState(null);
   const [erro, setErro] = useState("");
-  const [tela, setTela] = useState({ v: "casa" }); // casa | jogo | semana | carreira | setores | festa
+  const [tela, setTela] = useState({ v: "casa" }); // casa | jogo | semana | aula | aulas | carreira | setores | festa
   const subiu = useRef(null);
   const meio = useRef(null);
 
   const carregar = useCallback(async () => {
     setErro("");
-    const { data, error } = await supabase.rpc("treino_abrir", { p_token: token });
+    // A aula diária é só da liderança. Se ela falhar, o resto abre igual.
+    const [{ data, error }, { data: aula }] = await Promise.all([supabase.rpc("treino_abrir", { p_token: token }), supabase.rpc("treino_aula_abrir", { p_token: token })]);
     if (error) { setErro("Sem conexão. Confira a internet e tente de novo."); return; }
     if (!data.ok) { setErro(MOTIVOS.link); return; }
-    setD({ ...data, treinos: data.treinos.filter((t) => TREINOS[t.treino]) });
+    setD({ ...data, aula: aula?.ok ? aula : null, treinos: data.treinos.filter((t) => TREINOS[t.treino]) });
   }, [token]);
   useEffect(() => { carregar(); }, [carregar]);
   useEffect(() => { window.scrollTo(0, 0); }, [tela]);
@@ -74,6 +78,16 @@ export default function TreinoPublico({ token, aoVoltar }) {
   else if (!eu) corpo = <div className="card">Oi, {d.nome}! Ainda não há treino para o seu setor. Fale com a gerente.</div>;
   else if (tela.v === "semana" && d.semana?.perguntas) {
     corpo = <TreinoSemana tema={d.semana.tema} perguntas={d.semana.perguntas} aoSair={voltar} aoSalvar={(l) => chamar("treino_salvar_semana", { p_respostas: l })} />;
+  } else if (tela.v === "aula" && d.aula) {
+    corpo = <AulaDia key={tela.n} n={tela.n} revisar={tela.rever} aoSair={() => (tela.rever ? setTela({ v: "aulas" }) : voltar())}
+      aoSalvar={(x) => chamar("treino_aula_salvar", { p_aula: x.aula, p_acertos: x.acertos, p_total: x.total, p_texto: x.texto, p_missao: x.missao })} />;
+  } else if (tela.v === "aulas" && d.aula) {
+    corpo = (
+      <>
+        <div className="top"><h1 style={{ fontSize: 30 }}>Rever as aulas</h1><button className="ghost" onClick={() => setTela({ v: "casa" })}>Voltar</button></div>
+        <ListaAulas ate={d.aula.feitas} abrir={(n) => setTela({ v: "aula", n, rever: true })} />
+      </>
+    );
   } else if (tela.v === "festa") {
     const f = ORDEM[tela.faixa];
     corpo = (
@@ -103,7 +117,7 @@ export default function TreinoPublico({ token, aoVoltar }) {
         ))}
       </>
     );
-  } else corpo = <Casa d={d} eu={eu} meio={meio} abrir={(treino) => setTela({ v: "jogo", treino })} ir={(v) => setTela({ v })} />;
+  } else corpo = <Casa d={d} eu={eu} meio={meio} abrir={(treino) => setTela({ v: "jogo", treino })} ir={(v, mais) => setTela({ v, ...mais })} />;
 
   return (
     <div className="tk" lang="pt-BR"><style>{CSS + CSS_FAIXA}</style>
@@ -144,6 +158,8 @@ function Casa({ d, eu, meio, abrir, ir }) {
       <div className="hero kg"><div><p style={{ margin: "0 0 4px" }}>Olá!</p><h1>{d.nome}</h1><p>{cargo}<br /><b>Faixa {FX[f][0].toLowerCase()}</b></p></div><div {...cap(kong(f))} /></div>
       <Ouvir alvo={meio} chave="casa" />
 
+      {d.aula && <CartaoAula a={d.aula} ir={ir} />}
+
       {(s.perguntas || s.feito || s.comeca) && (
         <section className="card faixa-bloco"><h2>Treino da semana</h2>
           {s.perguntas && <><p>{s.tema}. São {s.perguntas.length} perguntas rápidas.</p><button className="big" style={{ marginTop: 12 }} onClick={() => ir("semana")}>Fazer agora</button></>}
@@ -180,6 +196,21 @@ function Casa({ d, eu, meio, abrir, ir }) {
       <button className="big claro" style={{ marginTop: 16 }} onClick={() => ir("carreira")}>Meu plano de carreira</button>
       {eu.faixa > 0 && <button className="big claro" style={{ marginTop: 10 }} onClick={() => abrir(eu.treino)}>Rever o treino do setor</button>}
     </>
+  );
+}
+
+// A aula do dia: o que fazer agora, a missão de hoje ou o que vem amanhã.
+function CartaoAula({ a, ir }) {
+  const x = AULAS[a.feitas], ultima = AULAS[a.feitas - 1];
+  return (
+    <section className="card faixa-bloco"><h2>{!x ? "Você terminou as aulas!" : a.hoje && !a.pode ? "Aula de hoje: feita!" : "Aula de hoje"}</h2>
+      {a.hoje && ultima?.m && <div className="fala" style={{ marginTop: 0, marginBottom: 12 }}><small>Missão de hoje</small>{ultima.m}</div>}
+      {x && a.pode && <><p><b>{x.d}: {x.t.toLowerCase()}</b><br />{a.hoje ? "Você tem uma aula atrasada. Quer adiantar?" : `Aula ${a.feitas + 1} de ${AULAS.length}. Leva de 10 a 15 minutos.`}</p>
+        <button className="big" style={{ marginTop: 12 }} onClick={() => ir("aula", { n: a.feitas })}>{a.hoje ? "Fazer mais uma" : "Fazer a aula"}</button></>}
+      {x && !a.pode && <p>Próxima: {x.d.toLowerCase()}. Semana {Math.floor((a.feitas - 1) / SEMANA) + 1}, {(a.feitas - 1) % SEMANA + 1} de {SEMANA} aulas.</p>}
+      {!x && <p>São {AULAS.length} aulas completas. Reveja sempre que precisar.</p>}
+      {a.feitas > 0 && <button className="ghost escuro" style={{ marginTop: 8 }} onClick={() => ir("aulas")}>Rever as aulas</button>}
+    </section>
   );
 }
 

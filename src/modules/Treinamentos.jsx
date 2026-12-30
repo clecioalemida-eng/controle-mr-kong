@@ -16,7 +16,9 @@ import { supabase } from "../lib/supabaseClient";
 import { podeEditar } from "../lib/permissoes";
 import { TREINOS, nomeTreino } from "../lib/treinos";
 import { FX, ORDEM, DIZ, SUBIR, laco, treinoDe, itensDaProva } from "../lib/faixas";
-import TreinoJogo from "./TreinoJogo";
+import { AULAS } from "../lib/aulas";
+import TreinoJogo, { CSS } from "./TreinoJogo";
+import AulaDia, { ListaAulas } from "./AulaDia";
 import { Degraus } from "./TreinoPublico";
 import { turnosDoDia } from "./PrevisaoEscala";
 
@@ -67,6 +69,8 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
   const setAba = (a) => { setAbaInterna(a); if (onAba) onAba(a, null); };
   const [equipe, setEquipe] = useState(null);
   const [hoje, setHoje] = useState([]);
+  const [aulas, setAulas] = useState({});        // aula diária, por aluno
+  const [verAula, setVerAula] = useState(null);  // -1 = a lista; 0 a 23 = uma aula
   const [erro, setErro] = useState("");
   const [teste, setTeste] = useState(null);      // treino aberto para revisar
   const [notas, setNotas] = useState({});        // notas do teste, só na memória
@@ -74,8 +78,9 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
   const carregar = useCallback(async () => {
     setErro("");
     const { data, error } = await supabase.rpc("treino_equipe");
-    if (error) { setErro(/treino_equipe|schema cache/.test(error.message) ? "Falta rodar as migrações 292, 294 e 301 no Supabase." : error.message); setEquipe([]); return; }
+    if (error) { setErro(/treino_equipe|schema cache/.test(error.message) ? "Falta rodar as migrações 292, 294, 301 e 302 no Supabase." : error.message); setEquipe([]); return; }
     setEquipe(data);
+    supabase.rpc("treino_aulas_equipe").then(({ data: l }) => setAulas(Object.fromEntries((l || []).map((x) => [x.aluno_id, x]))));
     // Quem está na previsão de hoje, com a mesma conta da Previsão de escala.
     const dia = noiteDeHoje();
     const [rp, rprev, raj, rcal] = await Promise.all([
@@ -103,6 +108,15 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
     return true;
   };
 
+  if (verAula != null) {
+    return (
+      <div className="tk" lang="pt-BR"><style>{CSS}</style><div className="tk-meio">
+        {verAula < 0
+          ? <><div className="top"><h1 style={{ fontSize: 30 }}>Aula diária da liderança</h1><button className="ghost" onClick={() => setVerAula(null)}>Voltar</button></div><ListaAulas abrir={setVerAula} /></>
+          : <AulaDia key={verAula} n={verAula} revisar aoSair={() => setVerAula(-1)} />}
+      </div></div>
+    );
+  }
   if (teste) {
     const n = notas[teste] || {};
     return (
@@ -131,12 +145,14 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
         {erro && <div role="alert" style={alerta}>{erro}</div>}
         {aba === "equipe" && (equipe == null
           ? <div style={{ ...cartao, display: "flex", gap: 8, alignItems: "center" }}><Loader2 size={16} /> Carregando…</div>
-          : <Equipe equipe={equipe} hoje={hoje} editar={editar} admin={admin} chamar={chamar} />)}
+          : <Equipe equipe={equipe} hoje={hoje} editar={editar} admin={admin} chamar={chamar} aulas={aulas} />)}
         {aba === "semana" && <Semana equipe={(equipe || []).filter(estaAtivo)} setErro={setErro} />}
         {aba === "carreira" && <div style={{ maxWidth: 640 }}><p style={{ margin: 0 }}>O caminho de quem quer crescer. A equipe vê esta mesma tela no celular.</p><Degraus onde={-1} /></div>}
         {aba === "treinos" && (
           <>
             <p style={{ margin: "0 0 14px" }}>Toque em um setor para fazer o treino como a equipe faria. Aqui todas as fases estão liberadas, e a sua nota não é gravada.</p>
+            <button onClick={() => setVerAula(-1)} style={{ ...cartao, font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer", width: "100%", marginBottom: 12 }}>
+              <b style={{ fontSize: 16 }}>Aula diária da liderança</b><br /><span style={pequeno}>{AULAS.length} aulas de 10 a 15 minutos, uma por dia, em 4 semanas. Toque para ver.</span></button>
             <div className="cards-grid">
               {[...Object.entries(TREINOS), ...Object.entries(SUBIR)].map(([k, t]) => (
                 <button key={k} onClick={() => setTeste(k)} style={{ ...cartao, font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer", display: "grid", gridTemplateColumns: "72px minmax(0,1fr)", gap: 12, alignItems: "center" }}>
@@ -155,7 +171,7 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
 }
 
 // ---------------------------------------------------------------------------
-function Equipe({ equipe, hoje, editar, admin, chamar }) {
+function Equipe({ equipe, hoje, editar, admin, chamar, aulas }) {
   const [setor, setSetor] = useState("");
   const [sit, setSit] = useState("");
   const [quem, setQuem] = useState("faltam");    // faltam | ativos | parados
@@ -244,6 +260,7 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
                   {a.pessoa_id && a.ativo != null && <div style={{ ...pequeno, marginTop: 4 }}>{a.ultima ? `Última noite: ${diaMes(a.ultima)}${a.noites ? `, ${a.noites} ${a.noites === 1 ? "noite" : "noites"} em 30 dias` : ""}` : "Nenhuma noite registrada"}</div>}
                   {a.tem_telefone === false && quem !== "parados" && <div style={{ fontSize: 13, fontWeight: 700, color: "#8A4B00", marginTop: 4 }}>Sem WhatsApp no cadastro</div>}
                   {op.length > 0 && <div style={{ ...pequeno, marginTop: 4 }}>Outros setores: {op.filter((t) => t.situacao === "ok").length} de {op.length} completos</div>}
+                  {aulas[a.aluno_id]?.ligada && <div style={{ ...pequeno, marginTop: 4 }}>Aula diária: {aulas[a.aluno_id].feitas} de {AULAS.length}{aulas[a.aluno_id].hoje ? ", a de hoje já foi feita" : ", falta a de hoje"}</div>}
                   {falta.length > 0 && <div style={{ ...pequeno, marginTop: 4 }}>Para a {pr.alvo} falta: {falta.join(", ")}</div>}
                 </div>
                 {editar && (
@@ -253,7 +270,7 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
                   </div>
                 )}
               </div>
-              {aberto === a.aluno_id && <Ajustes a={a} admin={admin} chamar={chamar} fechar={() => setAberto(null)} />}
+              {aberto === a.aluno_id && <Ajustes a={a} aula={aulas[a.aluno_id]} admin={admin} chamar={chamar} fechar={() => setAberto(null)} />}
             </div>
           );
         })}
@@ -339,7 +356,7 @@ function mesesRecentes(n) {
   return Array.from({ length: n }, (_, i) => { const d = new Date(h[0], h[1] - 1 - i, 1); return [`${d.getFullYear()}-${p2(d.getMonth() + 1)}-01`, d.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" }).replace(/ de /g, "/").replace(".", "")]; });
 }
 
-function Ajustes({ a, admin, chamar, fechar }) {
+function Ajustes({ a, aula, admin, chamar, fechar }) {
   const [copiado, setCopiado] = useState(false);
   const [logins, setLogins] = useState([]);
   useEffect(() => { supabase.rpc("treino_logins").then(({ data }) => setLogins(data || [])); }, []);
@@ -360,6 +377,13 @@ function Ajustes({ a, admin, chamar, fechar }) {
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
             {mesesRecentes(6).map(([m, n]) => { const on = a.bons.includes(m); return <button key={m} disabled={!admin} aria-pressed={on} onClick={() => chamar("treino_mes_bom", { p_aluno: a.aluno_id, p_mes: m, p_ligar: !on })} style={{ ...botao, minHeight: 40, padding: "0 12px", ...(on ? { background: "#1F6B45", borderColor: "#1F6B45", color: "#FFFFFF" } : {}) }}>{n}</button>; })}
           </div>{!admin && <span style={pequeno}>Só o administrador marca.</span>}</div>
+      )}
+      {a.lider && aula && admin && (
+        <div style={{ marginBottom: 12 }}><b style={{ fontSize: 14 }}>Aula diária de liderança</b>
+          <div style={{ marginTop: 8 }}><button aria-pressed={aula.ligada} onClick={() => chamar("treino_aula_ligar", { p_aluno: a.aluno_id, p_ligar: !aula.ligada })} style={{ ...botao, minHeight: 40, padding: "0 12px", ...(aula.ligada ? { background: "#1F6B45", borderColor: "#1F6B45", color: "#FFFFFF" } : {}) }}>{aula.ligada ? "Ligada" : "Ligar"}</button></div>
+          {aula.textos.length > 0 && <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer", minHeight: 32 }}>Ver o que {a.nome.split(" ")[0]} escreveu ({aula.textos.length})</summary>
+            {aula.textos.map((t) => <div key={t.aula} style={{ borderTop: "1px solid #E9DFCE", padding: "8px 0" }}><b>Aula {t.aula}: {AULAS[t.aula - 1]?.t}</b> <span style={pequeno}>{t.acertos} de {t.total}{t.missao ? `, missão ${{ sim: "feita", parte: "feita em parte", nao: "não feita" }[t.missao]}` : ""}</span>{t.texto && <div style={{ whiteSpace: "pre-wrap" }}>{t.texto}</div>}</div>)}</details>}
+        </div>
       )}
       <label style={{ ...rotulo, display: "block", marginBottom: 12, maxWidth: 340 }}>Login no painel, para abrir o Meu treino
         <select id={`lg-${a.aluno_id}`} value={a.perfil_id || ""} onChange={(e) => chamar("treino_ligar_login", { p_aluno: a.aluno_id, p_perfil: e.target.value || null })} style={campo}><option value="">Sem login</option>{logins.map((l) => <option key={l.id} value={l.id}>{l.nome}</option>)}</select></label>

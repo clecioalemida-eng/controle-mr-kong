@@ -163,7 +163,7 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
     if (error) { setAviso("Não consegui registrar. Confira a internet e toque de novo."); return; }
     if (!data.ok) { setAviso(MOTIVOS[data.motivo] || "Não consegui registrar. Tente de novo."); return; }
     setResultado(data); irPara("feito");
-    // Lembrete do treino (migração 301): só depois da batida gravada, e sem
+    // Lembrete do treino (migrações 301 e 302): só depois da batida gravada, e sem
     // atrapalhar se a resposta falhar.
     const dono = pessoa.pessoa_id, desta = prova.current;
     supabase.rpc("treino_aviso_ponto", { p_pessoa: dono }).then(({ data: falta }) => {
@@ -181,7 +181,7 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
     saida: `Você trabalhou ${horas(resultado.trabalhado_min)}. Até a próxima!`,
   }[resultado.tipo];
 
-  const partes = treino ? [...treino.faltam.map(nomeTreino), ...(treino.semana ? [treino.faltam.length ? "o treino da semana" : "Treino da semana"] : [])] : [];
+  const partes = treino ? [...treino.faltam.map(nomeTreino), ...(treino.aula ? [treino.faltam.length ? "a aula do dia" : "Aula do dia"] : []), ...(treino.semana ? [treino.faltam.length || treino.aula ? "o treino da semana" : "Treino da semana"] : [])] : [];
   const oQueFalta = partes.length > 1 ? `${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}` : partes[0];
 
   return (
@@ -271,7 +271,7 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
                 <div>
                   <h2>{primeiro}, falta o seu treino</h2>
                   <p><b>{oQueFalta}</b></p>
-                  <p>Aponte a câmera do celular para o código e faça hoje. {treino.faltam.length ? "Leva uns 10 minutos." : "São 3 perguntas."}</p>
+                  <p>Aponte a câmera do celular para o código e faça hoje. {treino.faltam.length || treino.aula ? "Leva uns 10 minutos." : "São 3 perguntas."}</p>
                 </div>
                 <div className="ponto-qr" role="img" aria-label="Código para abrir o treino no celular" dangerouslySetInnerHTML={{ __html: qrSvg(`${window.location.origin}/#treino/${treino.token}`) }} />
               </div>
