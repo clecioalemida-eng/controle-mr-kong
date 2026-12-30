@@ -28,6 +28,9 @@ const p2 = (n) => String(n).padStart(2, "0");
 // A noite vale pelo dia em que abriu: antes das 5h ainda é ontem.
 function noiteDeHoje() { const d = new Date(); d.setHours(d.getHours() - 5); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; }
 const dataCurta = (t) => new Date(t).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "America/Sao_Paulo" });
+// Sem a migração 301 o banco não diz quem está ativo: vale todo mundo.
+const estaAtivo = (a) => a.ativo !== false;
+const diaMes = (d) => String(d).split("-").reverse().slice(0, 2).join("/");
 const linkDe = (a) => `${window.location.origin}/#treino/${a.token}`;
 // Uma pessoa com vários treinos vale pela pior situação.
 // Os setores extras da liderança são opcionais e não contam aqui.
@@ -71,7 +74,7 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
   const carregar = useCallback(async () => {
     setErro("");
     const { data, error } = await supabase.rpc("treino_equipe");
-    if (error) { setErro(/treino_equipe|schema cache/.test(error.message) ? "Falta rodar as migrações 292 e 294 no Supabase." : error.message); setEquipe([]); return; }
+    if (error) { setErro(/treino_equipe|schema cache/.test(error.message) ? "Falta rodar as migrações 292, 294 e 301 no Supabase." : error.message); setEquipe([]); return; }
     setEquipe(data);
     // Quem está na previsão de hoje, com a mesma conta da Previsão de escala.
     const dia = noiteDeHoje();
@@ -129,7 +132,7 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
         {aba === "equipe" && (equipe == null
           ? <div style={{ ...cartao, display: "flex", gap: 8, alignItems: "center" }}><Loader2 size={16} /> Carregando…</div>
           : <Equipe equipe={equipe} hoje={hoje} editar={editar} admin={admin} chamar={chamar} />)}
-        {aba === "semana" && <Semana equipe={equipe || []} setErro={setErro} />}
+        {aba === "semana" && <Semana equipe={(equipe || []).filter(estaAtivo)} setErro={setErro} />}
         {aba === "carreira" && <div style={{ maxWidth: 640 }}><p style={{ margin: 0 }}>O caminho de quem quer crescer. A equipe vê esta mesma tela no celular.</p><Degraus onde={-1} /></div>}
         {aba === "treinos" && (
           <>
@@ -155,16 +158,19 @@ export default function Treinamentos({ perfil, permissoes, abaInicial, onAba, on
 function Equipe({ equipe, hoje, editar, admin, chamar }) {
   const [setor, setSetor] = useState("");
   const [sit, setSit] = useState("");
+  const [quem, setQuem] = useState("faltam");    // faltam | ativos | parados
   const [aberto, setAberto] = useState(null);
   const [incluindo, setIncluindo] = useState(false);
   const [prova, setProva] = useState(null);     // pessoa na prova prática
   const [aviso, setAviso] = useState("");
-  const com = equipe.filter((a) => a.treinos.length);
+  const ativos = equipe.filter(estaAtivo), parados = equipe.filter((a) => !estaAtivo(a));
+  const com = ativos.filter((a) => a.treinos.length);
   const conta = (s) => com.filter((a) => situacaoDe(a) === s).length;
   const ordem = { nao: 0, refazer: 1, ok: 2, null: 3 };
-  const lista = equipe
-    .filter((a) => (!setor || obrigatorios(a).some((t) => t.treino === setor)) && (!sit || situacaoDe(a) === sit))
-    .sort((a, b) => ordem[situacaoDe(a)] - ordem[situacaoDe(b)] || a.nome.localeCompare(b.nome, "pt-BR"));
+  const naoFez = (a) => situacaoDe(a) === "nao";
+  const lista = (quem === "parados" ? parados : quem === "faltam" ? ativos.filter(naoFez) : ativos)
+    .filter((a) => (!setor || obrigatorios(a).some((t) => t.treino === setor)) && (quem !== "ativos" || !sit || situacaoDe(a) === sit))
+    .sort((a, b) => (quem === "faltam" ? (b.noites || 0) - (a.noites || 0) : 0) || ordem[situacaoDe(a)] - ordem[situacaoDe(b)] || a.nome.localeCompare(b.nome, "pt-BR"));
   const pct = (n) => `${com.length ? (n / com.length) * 100 : 0}%`;
   const fila = equipe.filter(esperaProva);
   if (prova) return <Prova a={prova} admin={admin} chamar={chamar} fechar={(texto) => { setProva(null); setAviso(texto || ""); window.scrollTo(0, 0); }} />;
@@ -183,7 +189,7 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
           <div style={{ height: 10, borderRadius: 8, background: "#EFE5D3", overflow: "hidden", display: "flex", margin: "8px 0" }}>
             <i style={{ width: pct(conta("ok")), background: "#1F6B45" }} /><i style={{ width: pct(conta("refazer")), background: "#FFC23D" }} />
           </div>
-          <span style={pequeno}>{conta("refazer")} com fase para passar, {conta("nao")} ainda não {conta("nao") === 1 ? "fez" : "fizeram"}</span>
+          <span style={pequeno}>Conta só quem está ativo. {conta("refazer")} com fase para passar, {conta("nao")} ainda não {conta("nao") === 1 ? "fez" : "fizeram"}</span>
         </div>
       </div>
       {hoje.length > 0 && (
@@ -206,11 +212,16 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
           })}
         </div>
       )}
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "16px 0 10px" }}>
+      <div role="group" aria-label="Quem mostrar" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 16 }}>
+        {[["faltam", "Ativos que não fizeram", ativos.filter(naoFez).length], ["ativos", "Todos os ativos", ativos.length], ["parados", "Parados", parados.length]].map(([k, n, q]) => (
+          <button key={k} onClick={() => { setQuem(k); setAberto(null); }} aria-pressed={quem === k} style={{ ...botao, ...(quem === k ? escuro : {}) }}>{n} ({q})</button>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0 10px" }}>
         <label style={rotulo}>Treino
           <select id="tr-setor" value={setor} onChange={(e) => setSetor(e.target.value)} style={campo}><option value="">Todos</option>{Object.keys(TREINOS).map((k) => <option key={k} value={k}>{nomeTreino(k)}</option>)}</select></label>
-        <label style={rotulo}>Situação
-          <select id="tr-sit" value={sit} onChange={(e) => setSit(e.target.value)} style={campo}><option value="">Todas</option>{Object.entries(SIT).map(([k, s]) => <option key={k} value={k}>{s[0]}</option>)}</select></label>
+        {quem === "ativos" && <label style={rotulo}>Situação
+          <select id="tr-sit" value={sit} onChange={(e) => setSit(e.target.value)} style={campo}><option value="">Todas</option>{Object.entries(SIT).map(([k, s]) => <option key={k} value={k}>{s[0]}</option>)}</select></label>}
       </div>
       <div style={{ ...cartao, paddingTop: 4, paddingBottom: 4 }}>
         {lista.map((a, i) => {
@@ -230,6 +241,8 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
                       {t.feito_em && <span style={pequeno}>{dataCurta(t.feito_em)}, {t.tentativas} {t.tentativas === 1 ? "tentativa" : "tentativas"}</span>}
                     </div>
                   ))}
+                  {a.pessoa_id && a.ativo != null && <div style={{ ...pequeno, marginTop: 4 }}>{a.ultima ? `Última noite: ${diaMes(a.ultima)}${a.noites ? `, ${a.noites} ${a.noites === 1 ? "noite" : "noites"} em 30 dias` : ""}` : "Nenhuma noite registrada"}</div>}
+                  {a.tem_telefone === false && quem !== "parados" && <div style={{ fontSize: 13, fontWeight: 700, color: "#8A4B00", marginTop: 4 }}>Sem WhatsApp no cadastro</div>}
                   {op.length > 0 && <div style={{ ...pequeno, marginTop: 4 }}>Outros setores: {op.filter((t) => t.situacao === "ok").length} de {op.length} completos</div>}
                   {falta.length > 0 && <div style={{ ...pequeno, marginTop: 4 }}>Para a {pr.alvo} falta: {falta.join(", ")}</div>}
                 </div>
@@ -244,7 +257,7 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
             </div>
           );
         })}
-        {!lista.length && <div style={{ padding: "12px 0" }}>Ninguém nesta situação.</div>}
+        {!lista.length && <div style={{ padding: "12px 0" }}>{quem === "faltam" && !setor ? "Todos os ativos já fizeram o treino." : "Ninguém nesta situação."}</div>}
       </div>
       {editar && (
         <div style={{ marginTop: 12 }}>
@@ -252,7 +265,7 @@ function Equipe({ equipe, hoje, editar, admin, chamar }) {
             : <button onClick={() => setIncluindo(true)} style={botao}><UserPlus size={16} /> Incluir motoboy ou alguém de fora</button>}
         </div>
       )}
-      <p style={{ ...pequeno, marginTop: 12 }}>A equipe e o setor vêm de Gente e Gestão › Pessoas. Pessoa nova entra aqui sozinha.</p>
+      <p style={{ ...pequeno, marginTop: 12 }}>A equipe e o setor vêm de Gente e Gestão › Pessoas. Pessoa nova entra aqui sozinha. Ativo é quem trabalhou, entrou no cadastro ou treinou nos últimos 15 dias. Quem volta a trabalhar volta sozinho para os ativos.</p>
     </>
   );
 }

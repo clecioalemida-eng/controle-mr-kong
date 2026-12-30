@@ -10,6 +10,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ChevronLeft, Check, LogOut } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import { nomeTreino } from "../lib/treinos";
+import { qrSvg } from "../lib/qrcode";
 import { prepararRosto, lerRosto, abrirCamera, tirarFoto, guardarFoto, flagrarPin } from "../lib/rosto";
 
 const NOMES = { entrada: "Entrada", saida_intervalo: "Saída para o intervalo", volta: "Volta do intervalo", saida: "Saída" };
@@ -38,7 +40,7 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
   const [dica, setDica] = useState("Abrindo a câmera…");
   const [pessoa, setPessoa] = useState(null);
   const [resultado, setResultado] = useState(null);
-  const [treinoPendente, setTreinoPendente] = useState(false);
+  const [treino, setTreino] = useState(null); // { faltam, semana, token }
   const [pin, setPin] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [agora, setAgora] = useState(new Date());
@@ -51,7 +53,7 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
   const recomecar = useCallback(() => {
     prova.current = { descritor: null, pin: null, foto: null, visto: null };
     esperarSair.current = Date.now() + 8000;
-    setPessoa(null); setResultado(null); setTreinoPendente(false); setPin(""); setAviso(""); setOcupado(false);
+    setPessoa(null); setResultado(null); setTreino(null); setPin(""); setAviso(""); setOcupado(false);
     irPara("camera");
   }, [irPara]);
 
@@ -126,9 +128,9 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
   // Largou a tela no meio? Volta sozinha, para não bater por outra pessoa.
   useEffect(() => {
     if (passo === "camera" || ocupado) return undefined;
-    const t = setTimeout(recomecar, passo === "feito" ? 6000 : 20000);
+    const t = setTimeout(recomecar, passo === "feito" && !treino ? 6000 : 20000);
     return () => clearTimeout(t);
-  }, [passo, pin, ocupado, recomecar]);
+  }, [passo, pin, ocupado, treino, recomecar]);
 
   const tocarPin = async (n) => {
     if (ocupado) return;
@@ -161,11 +163,11 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
     if (error) { setAviso("Não consegui registrar. Confira a internet e toque de novo."); return; }
     if (!data.ok) { setAviso(MOTIVOS[data.motivo] || "Não consegui registrar. Tente de novo."); return; }
     setResultado(data); irPara("feito");
-    // Lembrete do treino (migração 292): só depois da batida gravada, e sem
+    // Lembrete do treino (migração 301): só depois da batida gravada, e sem
     // atrapalhar se a resposta falhar.
-    const dono = pessoa.pessoa_id;
-    supabase.rpc("treino_pendente", { p_pessoa: dono }).then(({ data: falta }) => {
-      if (falta === true && passoRef.current === "feito") setTreinoPendente(true);
+    const dono = pessoa.pessoa_id, desta = prova.current;
+    supabase.rpc("treino_aviso_ponto", { p_pessoa: dono }).then(({ data: falta }) => {
+      if (falta?.token && passoRef.current === "feito" && prova.current === desta) setTreino(falta);
     });
   };
 
@@ -178,6 +180,9 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
     volta: `Seu intervalo foi de ${horas(resultado.intervalo_min)}.`,
     saida: `Você trabalhou ${horas(resultado.trabalhado_min)}. Até a próxima!`,
   }[resultado.tipo];
+
+  const partes = treino ? [...treino.faltam.map(nomeTreino), ...(treino.semana ? [treino.faltam.length ? "o treino da semana" : "Treino da semana"] : [])] : [];
+  const oQueFalta = partes.length > 1 ? `${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}` : partes[0];
 
   return (
     <div className={`ponto-tela passo-${passo}`}>
@@ -257,14 +262,31 @@ export default function PontoBater({ onSair, sairDaConta = false }) {
           </>
         )}
 
-        {passo === "feito" && resultado && (
+        {passo === "feito" && resultado && treino && (
+          <>
+            <div>
+              <h1 className="ponto-feito"><Check size={30} strokeWidth={3} /> {NOMES[resultado.tipo]} registrada, {resultado[resultado.tipo]}</h1>
+              {resultado.tipo !== "entrada" && <p>{textoFeito}</p>}
+              <div className="ponto-treino" role="alert">
+                <div>
+                  <h2>{primeiro}, falta o seu treino</h2>
+                  <p><b>{oQueFalta}</b></p>
+                  <p>Aponte a câmera do celular para o código e faça hoje. {treino.faltam.length ? "Leva uns 10 minutos." : "São 3 perguntas."}</p>
+                </div>
+                <div className="ponto-qr" role="img" aria-label="Código para abrir o treino no celular" dangerouslySetInnerHTML={{ __html: qrSvg(`${window.location.origin}/#treino/${treino.token}`) }} />
+              </div>
+            </div>
+            <div className="ponto-botoes"><button className="escuro" onClick={recomecar}>Entendi</button></div>
+          </>
+        )}
+
+        {passo === "feito" && resultado && !treino && (
           <>
             <div>
               <span className="ponto-ok"><Check size={46} strokeWidth={3} /></span>
               <h1>{NOMES[resultado.tipo]} registrada</h1>
               <div className="ponto-hora">{resultado[resultado.tipo]}</div>
               <p>{textoFeito}</p>
-              {treinoPendente && <p className="ponto-aviso">Seu treinamento está pendente. Peça o link para a gerente.</p>}
             </div>
             <div className="ponto-botoes"><button className="escuro" onClick={recomecar}>Próxima pessoa</button></div>
           </>
@@ -309,6 +331,13 @@ const CSS = `
 .ponto-teclas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .ponto-teclas button{height:clamp(56px,10vh,84px);border:0;border-radius:12px;background:#F4EDE2;color:#231A18;font-size:26px;font-weight:700}
 .ponto-teclas .palavra{font-size:18px}
+.ponto-tela .ponto-feito{font-size:clamp(22px,2.8vmax,32px);display:flex;align-items:center;gap:10px;color:#1F6B45}
+.ponto-treino{background:#FFC23D;border-radius:16px;padding:clamp(16px,2.4vmax,28px);margin-top:16px;display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:center}
+.ponto-treino>div:first-child{flex:1 1 240px}
+.ponto-treino h2{margin:0;font-size:clamp(26px,3.6vmax,38px);line-height:1.12;font-weight:800;color:#231A18}
+.ponto-tela .ponto-treino p{color:#231A18;font-size:20px}
+.ponto-qr{flex:0 0 auto;width:clamp(170px,24vmin,240px);line-height:0}
+.ponto-qr svg{width:100%;height:auto;border-radius:10px}
 .ponto-ok{width:76px;height:76px;border-radius:50%;background:#185FA5;color:#fff;display:flex;align-items:center;justify-content:center;margin-bottom:16px}
 @media (orientation:portrait){
 .ponto-tela{flex-direction:column}
@@ -316,7 +345,7 @@ const CSS = `
 .ponto-oval{height:min(27vh,340px)}
 .ponto-dica{font-size:18px;min-height:24px}
 .ponto-lado{padding:18px;gap:12px}
-.passo-pin .ponto-oval,.passo-confirma .ponto-oval{height:min(15vh,240px)}
+.passo-pin .ponto-oval,.passo-confirma .ponto-oval,.passo-feito .ponto-oval{height:min(15vh,240px)}
 .passo-pin .ponto-teclas button{height:clamp(48px,8.5vh,92px)}
 .passo-confirma .ponto-lista>div{min-height:46px}
 .ponto-botoes .vermelho{font-size:20px;min-height:66px}
