@@ -1,6 +1,6 @@
 // ===== Financeiro.jsx =====
 import React, { useState, useCallback } from "react";
-import { ChevronLeft, Loader2, AlertTriangle, RefreshCw, DollarSign, ArrowDownRight, ArrowUpRight } from "lucide-react";
+import { ChevronLeft, Loader2, AlertTriangle, RefreshCw, DollarSign, ArrowDownRight, ArrowUpRight, Tag } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
 import { podeVer } from "../lib/permissoes";
 import ConferenciaCaixa from "./ConferenciaCaixa";
@@ -104,7 +104,9 @@ export default function Financeiro({ onVoltar, abaInicial, subInicial, onAba, pe
             <div style={{ display: "flex", gap: 8, marginBottom: 18, flexWrap: "wrap" }}>
               {abasVisiveis.map((a) => (
                 <button key={a.chave} onClick={() => { setAba(a.chave); if (onAba) onAba(a.chave, null); }}
-                  style={{ ...tabBtn, ...(aba === a.chave ? tabBtnAtivo : {}) }}>
+                  style={{ ...tabBtn, ...(aba === a.chave ? tabBtnAtivo : {}),
+                           ...(a.chave === "precos" ? { display: "inline-flex", alignItems: "center", gap: 6 } : {}) }}>
+                  {a.chave === "precos" && <Tag size={14} color="#C9A227" />}
                   {a.label}
                 </button>
               ))}

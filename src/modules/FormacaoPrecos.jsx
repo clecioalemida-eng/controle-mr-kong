@@ -11,8 +11,10 @@
 // "custo + 65%". Quem usa a segunda conta acha que tem 65% de margem e
 // tem 39%. A planilha já fazia certo (E39/(1-B39)); aqui é igual.
 //
-// A tela tem quatro abas, e elas são as pontas da mesma conta:
+// A tela tem cinco abas, e elas são as pontas da mesma conta:
 //
+//   Preço de venda — o preço do CardápioWeb e, em cada app, o sugerido ao
+//              lado do de hoje (PrecosPlataformas.jsx).
 //   Preços   — produto a produto: margem ↔ preço, e a ficha técnica
 //              ali embaixo, porque sem custo certo não existe margem certa.
 //   Tabela   — todos os preços de venda numa grade só, pra fechar o
@@ -36,6 +38,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Loader2, AlertTriangle, Check, Search, RefreshCw, Plus, X, Save, ChevronDown, Pencil, Trash2 } from "lucide-react";
 import { supabase, extrairErroFuncao } from "../lib/supabaseClient";
+// Preço de venda no CardápioWeb e nos apps, lado a lado (31/12/2026).
+import PrecosPlataformas from "./PrecosPlataformas";
 
 function brl(v) {
   return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -189,6 +193,7 @@ const FILTROS_MARGEM = [
 ];
 
 const ABAS = [
+  { chave: "venda",   label: "Preço de venda" },
   { chave: "precos",  label: "Preços" },
   { chave: "tabela",  label: "Tabela de preços" },
   { chave: "apps",    label: "Preço nos apps" },
@@ -200,7 +205,7 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
   // Lido uma vez só, antes de tudo, e o endereço é limpo na hora.
   const [retornoCW] = useState(() => lerRetornoCardapioWeb());
   const [aba, setAba] = useState(
-    retornoCW ? "tabela" : ABAS.some((a) => a.chave === abaInicial) ? abaInicial : "precos");
+    retornoCW ? "tabela" : ABAS.some((a) => a.chave === abaInicial) ? abaInicial : "venda");
   useEffect(() => {
     if (retornoCW && onAba) onAba("tabela");
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -376,6 +381,9 @@ export default function FormacaoPrecos({ abaInicial, onAba }) {
         </button>
       </div>
 
+      {aba === "venda" && (
+        <PrecosPlataformas pratos={pratos} onErro={setErro} onRecado={setRecado} />
+      )}
       {aba === "precos" && (
         <AbaPrecos pratos={pratos} insumos={insumos} fichas={fichas} compras={compras}
           usoPorInsumo={usoPorInsumo} canais={canais} onInsumoCriado={incluirInsumo}
