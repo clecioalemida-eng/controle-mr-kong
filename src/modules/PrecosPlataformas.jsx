@@ -12,6 +12,8 @@
 //                 precos_canais.acrescimo_pct.
 //   Hoje        — o preço que está no app: o digitado à mão (precos_apps)
 //                 ou o que chegou nos pedidos, o que for mais novo.
+//   Ocultar     — tira o produto só desta tela (pratos.oculto_apps). Serve
+//                 para o que a casa não vende em app.
 //
 // Nada aqui muda preço no CardápioWeb nem nos apps: é só conferência.
 import React, { useState, useEffect, useMemo, useCallback } from "react";
@@ -29,6 +31,7 @@ const FILTROS = [
   { chave: "todos",  nome: "Todos" },
   { chave: "barato", nome: "Mais barato no app" },
   { chave: "falta",  nome: "Falta preço" },
+  { chave: "ocultos", nome: "Ocultos" },
 ];
 
 function brl(v) {
@@ -73,6 +76,9 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
   const [gravando, setGravando] = useState("");
   const [busca, setBusca] = useState("");
   const [filtro, setFiltro] = useState("todos");
+  const [ocultos, setOcultos] = useState(() => new Set());
+  const [faltaSql, setFaltaSql] = useState(false);  // coluna oculto_apps ainda não existe
+  const [ocultando, setOcultando] = useState(false);
 
   const lerCatalogo = useCallback(async () => {
     const { data, error } = await supabase.functions.invoke("cardapioweb-proxy", {
@@ -86,14 +92,19 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
   }, []);
 
   const lerApps = useCallback(async () => {
-    const [rCanais, rPed, rComuns, rMan] = await Promise.all([
+    const [rCanais, rPed, rComuns, rMan, rOcultos] = await Promise.all([
       supabase.from("precos_canais").select("canal, acrescimo_pct"),
       supabase.rpc("precos_apps_vendidos", { p_dias: DIAS_PEDIDOS }),
       supabase.rpc("precos_nos_apps", { p_dias: DIAS_RECENTES }),
       supabase.from("precos_apps").select("prato_id, canal, preco, atualizado_em"),
+      supabase.from("pratos").select("id").eq("oculto_apps", true),
     ]);
     const erro = rCanais.error || rPed.error || rComuns.error || rMan.error;
     if (erro) onErro(erro.message);
+    const semColuna = !!rOcultos.error && /oculto_apps/.test(rOcultos.error.message || "");
+    setFaltaSql(semColuna);
+    if (rOcultos.error && !semColuna) onErro(rOcultos.error.message);
+    if (rOcultos.data) setOcultos(new Set(rOcultos.data.map((p) => p.id)));
     if (rCanais.data) {
       setPcts((atual) => {
         const novo = { ...atual };
@@ -190,6 +201,30 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
     onErro("");
   }
 
+  async function ocultar(ids, valor) {
+    if (!ids.length) return;
+    setOcultando(true);
+    // Em blocos: a lista de ids vai no endereço, que tem tamanho máximo.
+    for (let i = 0; i < ids.length; i += 50) {
+      const bloco = ids.slice(i, i + 50);
+      const { data, error } = await supabase.from("pratos")
+        .update({ oculto_apps: valor }).in("id", bloco).select("id");
+      if (error || !data?.length) {
+        setOcultando(false);
+        onErro(error?.message || "Não consegui gravar. Seu acesso pode não permitir mudar os produtos.");
+        return;
+      }
+      const feitos = data.map((p) => p.id);
+      setOcultos((atual) => {
+        const novo = new Set(atual);
+        feitos.forEach((id) => { if (valor) novo.add(id); else novo.delete(id); });
+        return novo;
+      });
+    }
+    setOcultando(false);
+    onErro("");
+  }
+
   // ---- montar as linhas ---------------------------------------------------
   const precoHoje = useCallback((prato, app) => {
     const k = `${prato.id}|${app}`;
@@ -244,7 +279,8 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
     const m = new Map();
     linhas
       .filter((l) => (!q || semAcento(l.nome).includes(q))
-        && (filtro === "todos" || (filtro === "barato" ? l.barato : l.falta)))
+        && (filtro === "ocultos" ? ocultos.has(l.id)
+          : !ocultos.has(l.id) && (filtro === "todos" || (filtro === "barato" ? l.barato : l.falta))))
       .forEach((l) => {
         const g = l.linha_produto || "Sem linha";
         if (!m.has(g)) m.set(g, []);
@@ -255,9 +291,11 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
     return Array.from(m.entries())
       .sort(([a], [b]) => ordem(a) - ordem(b) || a.localeCompare(b))
       .map(([g, itens]) => [g, itens.sort((a, b) => b.temApp - a.temApp || a.nome.localeCompare(b.nome))]);
-  }, [linhas, busca, filtro]);
+  }, [linhas, busca, filtro, ocultos]);
 
-  const baratos = linhas.filter((l) => l.barato);
+  const baratos = linhas.filter((l) => l.barato && !ocultos.has(l.id));
+  const qtdOcultos = linhas.filter((l) => ocultos.has(l.id)).length;
+  const foraDosApps = linhas.filter((l) => !l.temApp && !ocultos.has(l.id));
 
   if (lendo && !lidoEm && !falhaCatalogo) {
     return <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "#6B6558" }}>
@@ -363,31 +401,49 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
         {FILTROS.map((f) => (
           <button key={f.chave} onClick={() => setFiltro(f.chave)} aria-pressed={filtro === f.chave}
             style={{ ...btnFiltro, ...(filtro === f.chave ? { background: "#22231F", color: "#F3EFE3", borderColor: "#22231F" } : {}) }}>
-            {f.nome}
+            {f.nome}{f.chave === "ocultos" ? ` (${qtdOcultos})` : ""}
           </button>
         ))}
       </div>
 
+      {faltaSql && (
+        <div style={{ ...caixa, background: "#FBF3D9", borderColor: "#E8D48A", color: "#6A5A10", fontSize: 13 }}>
+          Para usar o botão Ocultar, falta rodar a <b>migração 299</b> no Supabase.
+        </div>
+      )}
+      {!faltaSql && filtro === "todos" && !busca && foraDosApps.length > 0 && (
+        <div style={{ ...caixa, background: "#FBF7EC", padding: "10px 14px", display: "flex", flexWrap: "wrap", alignItems: "center",
+                      justifyContent: "space-between", gap: 10, fontSize: 13.5 }}>
+          <span>{foraDosApps.length === 1 ? "1 produto não tem preço em nenhum app."
+            : `${foraDosApps.length} produtos não têm preço em nenhum app.`}</span>
+          <button onClick={() => ocultar(foraDosApps.map((l) => l.id), true)} disabled={ocultando}
+            style={{ ...btnFiltro, borderRadius: 9, borderColor: "#22231F", fontWeight: 700, opacity: ocultando ? 0.6 : 1 }}>
+            {ocultando ? "Ocultando…" : foraDosApps.length === 1 ? "Ocultar" : "Ocultar todos eles"}
+          </button>
+        </div>
+      )}
+
       {grupos.length === 0 && (
-        <div style={{ ...caixa, fontSize: 13, color: "#6B6558" }}>Nenhum produto com esse filtro.</div>
+        <div style={{ ...caixa, fontSize: 13, color: "#6B6558" }}>{filtro === "ocultos" && !busca ? "Nenhum produto oculto." : "Nenhum produto com esse filtro."}</div>
       )}
 
       {grupos.map(([nome, itens]) => (
         <div key={nome}>
           <div style={{ fontSize: 15, fontWeight: 800, margin: "6px 0 8px" }}>{nome}</div>
           <div style={{ overflowX: "auto", background: "#FFFFFF", border: "1px solid #E8E2D2", borderRadius: 12 }}>
-            <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", minWidth: 860, tableLayout: "fixed",
+            <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", minWidth: 878, tableLayout: "fixed",
                             fontSize: 14, fontVariantNumeric: "tabular-nums" }}>
               <thead>
                 <tr>
-                  <th style={{ ...th, ...fixa, width: "20%" }}>Produto</th>
-                  <th style={{ ...th, width: "11%" }}>CardápioWeb</th>
+                  <th style={{ ...th, ...fixa, width: "18%" }}>Produto</th>
+                  <th style={{ ...th, width: "10%" }}>CardápioWeb</th>
                   {APPS.map((a) => (
                     <React.Fragment key={a.chave}>
-                      <th style={{ ...th, ...sug, width: "10%" }}>{a.nome}<br />sugerido</th>
-                      <th style={{ ...th, width: "13%" }}>{a.nome}<br />hoje</th>
+                      <th style={{ ...th, ...sug, width: "9.6%" }}>{a.nome}<br />sugerido</th>
+                      <th style={{ ...th, width: "11%" }}>{a.nome}<br />hoje</th>
                     </React.Fragment>
                   ))}
+                  {!faltaSql && <th style={{ ...th, width: "10%" }} aria-label="Ocultar" />}
                 </tr>
               </thead>
               <tbody>
@@ -403,6 +459,16 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
                         <td style={{ ...td, padding: "4px 3px" }}>{celulaHoje(l, a)}</td>
                       </React.Fragment>
                     ))}
+                    {!faltaSql && (
+                      <td style={{ ...td, padding: "4px 8px 4px 2px" }}>
+                        <button onClick={() => ocultar([l.id], !ocultos.has(l.id))} disabled={ocultando}
+                          aria-label={`${ocultos.has(l.id) ? "Mostrar" : "Ocultar"} ${l.nome}`}
+                          style={{ minHeight: 36, padding: "0 9px", border: "1px solid #E8E2D2", borderRadius: 8, background: "#F6F1E7",
+                                   color: "#22231F", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                          {ocultos.has(l.id) ? "Mostrar" : "Ocultar"}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -414,7 +480,7 @@ export default function PrecosPlataformas({ pratos, onErro, onRecado }) {
       <div style={{ fontSize: 12.5, lineHeight: 1.6, color: "#6B6558" }}>
         O preço de hoje no iFood, 99Food e Keeta vem dos pedidos dos últimos {DIAS_PEDIDOS} dias ou do que você digitou, o que for
         mais novo. Toque no preço para corrigir; deixe vazio para voltar ao dos pedidos. O sugerido é só uma conta: o preço no app
-        você muda no próprio app.
+        você muda no próprio app. Ocultar tira o produto só desta tela.
         {semCadastro.length > 0 && (
           <> {semCadastro.length} {semCadastro.length === 1 ? "item do CardápioWeb ainda não está" : "itens do CardápioWeb ainda não estão"} no
             painel; para trazer, use "Importar do CardápioWeb" na aba Tabela de preços.</>
