@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Loader2, ChevronDown, ChevronUp, Pencil, Image as
 import { supabase } from "../lib/supabaseClient";
 import { useIsAdmin } from "./HistoricoPedidos";
 import { FotoDaNota, EditarNotaDaConta } from "./NotaDaConta";
+import AcordosProcessos from "./AcordosProcessos";
 
 function brl(v) { return (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 function fmtData(d) { if (!d) return "—"; return new Date(d + "T12:00:00").toLocaleDateString("pt-BR"); }
@@ -87,10 +88,44 @@ async function buscarListas() {
   };
 }
 
+// Todas as contas, em blocos de 1000: o Supabase corta a resposta em 1000
+// linhas sem avisar, e as contas de vencimento mais longe sumiriam da tela.
+async function buscarTodasAsContas() {
+  const todas = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from("contas_pagar").select("*")
+      .order("data_vencimento", { ascending: true, nullsFirst: false }).order("id").range(de, de + 999);
+    if (error) return { data: null, error };
+    todas.push(...data);
+    if (data.length < 1000) return { data: todas, error: null };
+  }
+}
+
+// Duas abas (migração 293): a lista de sempre e a dos acordos de dívida e
+// processos. Trocar de aba recarrega, então o que foi pago numa aparece na outra.
+export default function ContasPagar() {
+  const [aba, setAba] = useState("contas");
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 18, borderBottom: "1px solid #E8E2D2", marginBottom: 16 }}>
+        {[["contas", "Contas do mês"], ["acordos", "Acordos e processos"]].map(([v, r]) => (
+          <button key={v} onClick={() => setAba(v)} aria-pressed={aba === v}
+            style={{
+              background: "none", border: "none", padding: "8px 0", fontSize: 13.5, cursor: "pointer", fontFamily: "inherit",
+              fontWeight: aba === v ? 700 : 500, color: aba === v ? "#22231F" : "#6F6C5E",
+              borderBottom: aba === v ? "2px solid #22231F" : "2px solid transparent",
+            }}>{r}</button>
+        ))}
+      </div>
+      {aba === "acordos" ? <AcordosProcessos /> : <ListaDeContas />}
+    </div>
+  );
+}
+
 // Contas a pagar, geradas ao confirmar uma nota fiscal (ver
 // src/modules/NotasFiscais.jsx) — organizadas por prazo de vencimento,
 // com registro de pagamento parcial.
-export default function ContasPagar() {
+function ListaDeContas() {
   const [contas, setContas] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -157,7 +192,7 @@ export default function ContasPagar() {
   // página encolhia e voltava para o topo.
   const carregar = useCallback(async () => {
     setErro("");
-    const { data, error } = await supabase.from("contas_pagar").select("*").order("data_vencimento", { ascending: true, nullsFirst: false });
+    const { data, error } = await buscarTodasAsContas();
     setCarregando(false);
     if (error) { setErro(error.message); return; }
     setContas(data || []);
@@ -279,7 +314,15 @@ export default function ContasPagar() {
   };
 
   const termos = semAcento(busca).split(/\s+/).filter(Boolean);
+  // Parcela de acordo que só vence depois deste mês fica na aba "Acordos e
+  // processos", para não encher a lista. Buscar ou escolher o mês mostra.
+  const agora = new Date();
+  const mesAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}`;
+  const parcelaFutura = (c) => c.acordo_id && c.status !== "pago" && String(c.data_vencimento || "").slice(0, 7) > mesAtual;
+  const escondeFuturas = !mesFiltro && termos.length === 0;
+  const futurasEscondidas = escondeFuturas ? contas.filter(parcelaFutura).length : 0;
   const contasVisiveis = contas.filter((c) => {
+    if (escondeFuturas && parcelaFutura(c)) return false;
     if (situacao === "pagas" && c.status !== "pago") return false;
     if (situacao === "apagar" && c.status === "pago") return false;
     if (mesFiltro && String(c.competencia || c.data_compra || "").slice(0, 7) !== mesFiltro) return false;
@@ -404,6 +447,12 @@ export default function ContasPagar() {
       {(busca || filtroArea || situacao !== "todas" || mesFiltro) && !carregando && (
         <div style={{ fontSize: 11.5, color: "#8A8778", marginBottom: 8 }}>
           {contasVisiveis.length} conta{contasVisiveis.length === 1 ? "" : "s"} · falta pagar {brl(round2(contasVisiveis.filter((c) => c.status !== "pago").reduce((s, c) => s + (c.valor_total - (c.valor_pago || 0)), 0)))}
+        </div>
+      )}
+
+      {futurasEscondidas > 0 && (
+        <div style={{ fontSize: 11.5, color: "#6F6C5E", marginBottom: 8 }}>
+          {futurasEscondidas} parcela{futurasEscondidas === 1 ? "" : "s"} de acordo dos próximos meses {futurasEscondidas === 1 ? "está" : "estão"} na aba Acordos e processos.
         </div>
       )}
 
