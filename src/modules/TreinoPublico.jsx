@@ -159,6 +159,7 @@ function Casa({ d, eu, meio, abrir, ir }) {
       <Ouvir alvo={meio} chave="casa" />
 
       {d.aula && <CartaoAula a={d.aula} ir={ir} />}
+      {d.aula && d.aula.feitas < AULAS.length && <CartaoLembrete />}
 
       {(s.perguntas || s.feito || s.comeca) && (
         <section className="card faixa-bloco"><h2>Treino da semana</h2>
@@ -210,6 +211,61 @@ function CartaoAula({ a, ir }) {
       {x && !a.pode && <p>Próxima: {x.d.toLowerCase()}. Semana {Math.floor((a.feitas - 1) / SEMANA) + 1}, {(a.feitas - 1) % SEMANA + 1} de {SEMANA} aulas.</p>}
       {!x && <p>São {AULAS.length} aulas completas. Reveja sempre que precisar.</p>}
       {a.feitas > 0 && <button className="ghost escuro" style={{ marginTop: 8 }} onClick={() => ir("aulas")}>Rever as aulas</button>}
+    </section>
+  );
+}
+
+// O lembrete da aula vai para a agenda do próprio celular: a pessoa toca uma
+// vez e confirma. iPhone abre o arquivo de api/lembrete.js; Android e computador
+// abrem a Agenda do Google. Aqui só fica guardada a hora escolhida, neste aparelho.
+const GUARDA = "kong.lembrete.aula";
+const lerHora = () => { try { const h = window.localStorage.getItem(GUARDA); return /^\d{1,2}$/.test(h || "") ? Number(h) : null; } catch { return null; } };
+const guardarHora = (h) => { try { window.localStorage.setItem(GUARDA, String(h)); } catch { /* sem memória no navegador, só não lembra a hora */ } };
+const ehIphone = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const hora = (h) => `${String(h).padStart(2, "0")}:00`;
+const linkArquivo = (h) => `/api/lembrete?h=${h}`;
+function linkGoogle(h) {
+  const d = new Date(), dois = (n) => String(n).padStart(2, "0");
+  if (d.getHours() >= h) d.setDate(d.getDate() + 1);
+  if (d.getDay() === 1) d.setDate(d.getDate() + 1); // segunda não tem aula
+  const dia = `${d.getFullYear()}${dois(d.getMonth() + 1)}${dois(d.getDate())}`;
+  return "https://calendar.google.com/calendar/render?" + new URLSearchParams({
+    action: "TEMPLATE", text: "Aula do dia - Mr. Kong", dates: `${dia}T${dois(h)}0000/${dia}T${dois(h)}1500`, ctz: "America/Sao_Paulo",
+    recur: "RRULE:FREQ=WEEKLY;BYDAY=TU,WE,TH,FR,SA,SU", details: `Abra o Meu treino e faça a aula: ${window.location.origin}/#meutreino`,
+  });
+}
+
+function CartaoLembrete() {
+  const [salva, setSalva] = useState(lerHora);
+  const [h, setH] = useState(salva ?? 16);
+  const [mudando, setMudando] = useState(false);
+  const iphone = ehIphone();
+  // Dentro do ícone da tela de início não há botão de voltar: abre por fora.
+  const janela = iphone && !window.navigator.standalone ? undefined : "_blank";
+  const tocou = () => { guardarHora(h); setSalva(h); setMudando(false); };
+  const link = { textAlign: "center", textDecoration: "none", boxSizing: "border-box", marginTop: 12, borderRadius: 14, minHeight: 48 };
+  if (salva != null && !mudando) return (
+    <section className="card faixa-bloco"><p><b>Lembrete das {hora(salva)}</b></p>
+      <p style={{ marginTop: 2, fontSize: 14, color: "var(--soft)" }}>Não apareceu na agenda? Toque abaixo e faça de novo.</p>
+      <button className="ghost escuro" onClick={() => setMudando(true)}>Mudar a hora ou refazer</button></section>
+  );
+  return (
+    <section className="card faixa-bloco"><h2>Não esqueça a aula</h2>
+      <p>O celular avisa você de terça a domingo, com o link da aula.</p>
+      <label htmlFor="hora-lembrete" style={{ display: "block", marginTop: 12, fontWeight: 700 }}>Que horas avisar?</label>
+      <select id="hora-lembrete" value={h} onChange={(e) => setH(Number(e.target.value))}
+        style={{ width: "100%", height: 48, marginTop: 6, background: "#fff", color: "var(--ink)", border: "1px solid var(--line)", borderRadius: 12, font: "inherit", fontSize: 17, padding: "0 12px" }}>
+        {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{hora(i)}</option>)}
+      </select>
+      <a className="big" style={link} href={iphone ? linkArquivo(h) : linkGoogle(h)} target={janela} rel="noopener" onClick={tocou}>Me lembrar todo dia</a>
+      {mudando && (
+        <>
+          <p style={{ marginTop: 12, fontSize: 14, color: "var(--soft)" }}>Se já existe um lembrete na agenda, apague o antigo para não tocar duas vezes.</p>
+          <a href={iphone ? linkGoogle(h) : linkArquivo(h)} target="_blank" rel="noopener" onClick={tocou}
+            style={{ display: "block", textAlign: "center", color: "var(--ink)", padding: "12px 0" }}>{iphone ? "Usar a Agenda do Google" : "Não funcionou? Tentar de outro jeito"}</a>
+          <button className="ghost escuro" onClick={() => setMudando(false)}>Cancelar</button>
+        </>
+      )}
     </section>
   );
 }
